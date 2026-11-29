@@ -1,0 +1,29 @@
+[workspace]
+
+[package]
+name = "ourio-protocol"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+description = "Terminal protocol capability negotiation and untrusted escape-sequence trust boundaries for Ourio"
+
+[dependencies]
+base64 = "0.22"
+thiserror = "2"
+tracing = "0.1"
+
+[lints.cargo]
+unused_dependencies = "deny"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
