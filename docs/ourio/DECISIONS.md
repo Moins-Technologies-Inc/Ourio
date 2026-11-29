@@ -13,10 +13,19 @@
 | Confirmed-2 | Default terminal stack | Ourio + Zellij + Atuin are all three the default stack, with an explicit plain-shell recovery/opt-out path. Never silently migrate existing user configs, profiles, or history. |
 | Confirmed-3 | Public-tier fork boundary (hub rule E34) | Never depend on, import, or link private repositories (`libs/shared`, private OuroWarden crates). OuroWarden integration uses an optional public IPC/protocol capability boundary. |
 | Confirmed-4 | Privacy & file cap (hub rules D3, E8) | Roles-not-names privacy in all committed files; 800-line hard cap on new/changed text files; `rust-version = "1.100.0"`. |
+| OD-1 | Phase 2 Per-Pane Rendering (Option A) | Native `RenderFrame` client over Zellij `v0.46` IPC first + upstream PRs for per-pane/off-screen streaming; fork Zellij only if spike proves upstream cannot support. |
+| OD-2 | Same-Tab Multi-Client Sizing (Option A) | Auto-park hidden/minimized Ourio windows + clamp indicator & claim-viewport action for same-tab viewers (stock Zellij). |
+| OD-3 | Atuin Query Architecture (Option C) | Embed `atuin-client` / version-matched daemon client directly in Ourio (must guard against DB migration skew vs any system `atuin` binary). |
+| OD-4 | `ATUIN_SESSION` Across Resurrection (Option A) | Fresh `ATUIN_SESSION` per shell process + Ourio sidecar mapping `[atuin_session_uuid, ...]` to logical pane. |
+| OD-5 | Fish Keybindings & Atuin Privacy (Option A) | Local-only defaults (`auto_sync = false`, `update_check = false`, `secrets_filter = true`, `[output]`/`[threads]` off) and `atuin init fish --disable-up-arrow`. |
+| OD-6 | Hermes Resurrection Registration (Option A) | Immediate wrapper (`zellij action set-resurrection-command "hermes -c --in $PWD"`) + upstream Hermes enhancement registering exact `hermes --resume <id> --in <cwd>`. |
+| OD-7 | Native Plugin Bridge & Permissions (Option A) | Versioned `ourio.ui.v1` over `zellij pipe`, strictly enforcing Zellij's 17 `PermissionType`s + user consent for native dialogs. |
+| OD-8 | Automation Auth & URI Scheme (Option A) | `0600` Unix socket + `SO_PEERCRED` + `observe`/`control` capability token split (`control` off by default); `ourio://` primary + opt-in `rio://`. |
+| OD-9 | OuroWarden Public IPC Contract (Option A) | Small public versioned capability protocol (`org.ouro.SecretsBridge1` over D-Bus/UDS) with `zeroize` buffers; zero private crate dependencies. |
 
 ---
 
-## 2. Open Owner Decision Briefs (`OD-1`–`OD-9`)
+## 2. Decision Brief Archive (`OD-1`–`OD-9`, All Answered 2026-11-29)
 
 ### OD-1: Phase 2 Per-Pane Native Rendering Architecture
 **Context:** Phase 1 ships stock Zellij via background plugin + `zellij events`/`pipe` + OSC side channel (`OUR-007`). For Phase 2 native per-pane rendering (`OUR-017`–`OUR-019`), Zellij `v0.46` provides `RenderFrame` (`structured_render.rs`), which streams screen-level cells + `PaneRect` geometry, but not off-screen tabs or `PaneId`-tagged `WireCell` grids.
