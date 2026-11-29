@@ -43,6 +43,15 @@ use windows_sys::Win32::System::Console::{
 
 const LOG_LEVEL_ENV: &str = "RIO_LOG_LEVEL";
 
+fn parse_env_assignment(env_config: &str) -> Option<(&str, &str)> {
+    let (key, val) = env_config.split_once('=')?;
+    if key.is_empty() {
+        None
+    } else {
+        Some((key, val))
+    }
+}
+
 pub fn setup_environment_variables(config: &rio_backend::config::Config) {
     #[cfg(unix)]
     {
@@ -79,10 +88,8 @@ pub fn setup_environment_variables(config: &rio_backend::config::Config) {
 
     // Set env vars from config.
     for env_config in config.env_vars.iter() {
-        let env_vec: Vec<&str> = env_config.split('=').collect();
-
-        if env_vec.len() == 2 {
-            std::env::set_var(env_vec[0], env_vec[1]);
+        if let Some((key, val)) = parse_env_assignment(env_config) {
+            std::env::set_var(key, val);
         }
     }
 }
@@ -168,8 +175,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("unable to configure the logger: {e:?}");
     }
 
-    let overrides = args.window_options.terminal_options.overrides();
+    let mut overrides = args.window_options.terminal_options.overrides();
     overrides.apply(&mut config);
+
+    #[cfg(target_os = "linux")]
+    apply_ourio_stack(&mut overrides, &mut config);
 
     setup_environment_variables(&config);
 
@@ -193,4 +203,224 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn materialize_or_fallback<F>(
+    plan: ourio_stack::LaunchPlan,
+    env: &ourio_stack::LaunchEnv,
+    materialize: F,
+) -> ourio_stack::LaunchPlan
+where
+    F: FnOnce(&ourio_stack::ManagedPaths) -> Result<(), ourio_stack::StackError>,
+{
+    if let Some(paths) = plan.managed_paths.as_ref() {
+        if let Err(err) = materialize(paths) {
+            let (file, error_kind) = match &err {
+                ourio_stack::StackError::Materialize { path, source } => (
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("ourio"),
+                    format!("{:?}", source.kind()),
+                ),
+                ourio_stack::StackError::ReadConfig { source, .. } => {
+                    ("stack.toml", format!("{:?}", source.kind()))
+                }
+                ourio_stack::StackError::ParseConfig { .. } => {
+                    ("stack.toml", "parse".to_string())
+                }
+            };
+            tracing::warn!(
+                component = "ourio-stack",
+                file = file,
+                error_kind = %error_kind,
+                "failed to materialize Ourio stack defaults; degrading to plain fallback"
+            );
+            return ourio_stack::fallback_plain_plan(env, paths);
+        }
+    }
+    plan
+}
+
+#[cfg(target_os = "linux")]
+fn stack_override_from_plan(plan: ourio_stack::LaunchPlan) -> cli::StackOverride {
+    let shell = if plan.mode.uses_zellij() {
+        Some(rio_backend::config::Shell {
+            program: Some(plan.program),
+            args: plan.args,
+        })
+    } else {
+        None
+    };
+
+    let env_force = if plan.mode == ourio_stack::EffectiveStackMode::FullStack {
+        vec!["OURIO_STACK_MODE".to_string()]
+    } else {
+        vec!["OURIO_STACK_MODE".to_string(), "XDG_DATA_DIRS".to_string()]
+    };
+
+    cli::StackOverride {
+        shell,
+        env_remove: plan.env_remove,
+        env_set: plan.env.into_iter().collect(),
+        env_force,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn apply_ourio_stack(
+    overrides: &mut cli::Overrides,
+    config: &mut rio_backend::config::Config,
+) {
+    let env = ourio_stack::LaunchEnv::from_process();
+    let ourio_dir = ourio_stack::resolve_ourio_config_dir(
+        env.xdg_config_home.as_deref(),
+        env.home.as_deref(),
+    );
+    let stack_config =
+        ourio_stack::load_stack_config_or_default(&ourio_dir.join("stack.toml"));
+    let probe = ourio_stack::PathBinaryProbe::from_process();
+    let plan =
+        ourio_stack::resolve_launch_plan(overrides.plain(), &stack_config, &env, &probe);
+
+    let has_explicit_shell = overrides.has_shell() || config.shell.program.is_some();
+    if plan.mode.uses_zellij() && has_explicit_shell {
+        return;
+    }
+
+    let plan = materialize_or_fallback(plan, &env, ourio_stack::materialize_defaults);
+
+    for key in &plan.env_remove {
+        std::env::remove_var(key);
+    }
+
+    overrides.set_stack(stack_override_from_plan(plan));
+    overrides.apply_stack(config);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_env_assignment_preserves_equals_in_value_and_rejects_empty_key() {
+        assert_eq!(
+            parse_env_assignment("KEY=VAL=WITH=EQUALS"),
+            Some(("KEY", "VAL=WITH=EQUALS"))
+        );
+        assert_eq!(parse_env_assignment("KEY="), Some(("KEY", "")));
+        assert_eq!(parse_env_assignment("=VALUE"), None);
+        assert_eq!(parse_env_assignment("NO_EQUALS"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn materialize_failure_degrades_plan_to_plain_fallback_with_no_shell() {
+        struct BothBins;
+        impl ourio_stack::BinaryProbe for BothBins {
+            fn find_binary(&self, name: &str) -> Option<PathBuf> {
+                match name {
+                    "zellij" => Some(PathBuf::from("/usr/bin/zellij")),
+                    "atuin" => Some(PathBuf::from("/usr/bin/atuin")),
+                    _ => None,
+                }
+            }
+        }
+
+        let env = ourio_stack::LaunchEnv {
+            xdg_config_home: Some(PathBuf::from("/tmp/xdg")),
+            home: Some(PathBuf::from("/srv/users/example")),
+            shell: Some("/usr/bin/fish".to_string()),
+            xdg_data_dirs: Some("/tmp/xdg/ourio/shell:/usr/share".to_string()),
+            path: None,
+        };
+        let initial = ourio_stack::resolve_launch_plan(
+            false,
+            &ourio_stack::StackConfig::default(),
+            &env,
+            &BothBins,
+        );
+        assert_eq!(initial.mode, ourio_stack::EffectiveStackMode::FullStack);
+
+        let degraded = materialize_or_fallback(initial, &env, |paths| {
+            Err(ourio_stack::StackError::Materialize {
+                path: paths.root.clone(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "refusing symlink",
+                ),
+            })
+        });
+        assert_eq!(
+            degraded.mode,
+            ourio_stack::EffectiveStackMode::PlainFallback
+        );
+        assert_eq!(
+            degraded.env.get("OURIO_STACK_MODE").map(String::as_str),
+            Some("fallback-plain")
+        );
+        assert_eq!(
+            degraded.env.get("XDG_DATA_DIRS").map(String::as_str),
+            Some("/usr/share")
+        );
+        for removed in [
+            "ZELLIJ_CONFIG_DIR",
+            "ATUIN_CONFIG_DIR",
+            "OURIO_PLUGIN_BRIDGE",
+            "OURIO_AUTOMATION_SOCKET",
+        ] {
+            assert!(
+                degraded.env_remove.iter().any(|k| k == removed),
+                "degraded plan must remove {removed}"
+            );
+        }
+
+        let stack_override = stack_override_from_plan(degraded);
+        assert!(stack_override.shell.is_none());
+        assert!(stack_override
+            .env_force
+            .iter()
+            .any(|k| k == "XDG_DATA_DIRS"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn zellij_only_mode_forces_xdg_data_dirs_override() {
+        struct ZellijOnlyBins;
+        impl ourio_stack::BinaryProbe for ZellijOnlyBins {
+            fn find_binary(&self, name: &str) -> Option<PathBuf> {
+                if name == "zellij" {
+                    Some(PathBuf::from("/usr/bin/zellij"))
+                } else {
+                    None
+                }
+            }
+        }
+
+        let env = ourio_stack::LaunchEnv {
+            xdg_config_home: Some(PathBuf::from("/tmp/xdg")),
+            home: Some(PathBuf::from("/srv/users/example")),
+            shell: Some("/usr/bin/fish".to_string()),
+            xdg_data_dirs: Some("/tmp/xdg/ourio/shell:/usr/share".to_string()),
+            path: None,
+        };
+        let plan = ourio_stack::resolve_launch_plan(
+            false,
+            &ourio_stack::StackConfig::default(),
+            &env,
+            &ZellijOnlyBins,
+        );
+        assert_eq!(plan.mode, ourio_stack::EffectiveStackMode::ZellijOnly);
+
+        let stack_override = stack_override_from_plan(plan);
+        assert!(stack_override.shell.is_some());
+        assert!(stack_override
+            .env_force
+            .iter()
+            .any(|k| k == "OURIO_STACK_MODE"));
+        assert!(stack_override
+            .env_force
+            .iter()
+            .any(|k| k == "XDG_DATA_DIRS"));
+    }
 }
