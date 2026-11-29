@@ -1,0 +1,46 @@
+name: Ourio Bug Report
+description: Report a bug in Ourio, Zellij integration, Atuin history, or Hermes recovery.
+title: "[bug] "
+labels: ["bug", "P2"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste secrets, command history, real machine names, usernames, emails, LAN IPs, or absolute home paths.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Workspace Switcher / Sidebar / OurioPicker
+        - Zellij Bridge / Sizing / Protocols
+        - Atuin Integration / Scoped History
+        - Hermes Agent Recovery / Resurrection
+        - Native RenderFrame Client / Graphics
+        - Visual Layout Editor / Plugin Bridge
+        - Automation API (Socket / CLI / MCP)
+        - Wayland QoL (Quake / Tray / OuroSearch / AccessKit)
+        - Settings Adapter / OuroWarden IPC
+        - Performance / GPU
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      description: Minimal steps to reproduce (include `--plain` vs default stack behavior).
+    validations:
+      required: true
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: Expected vs Actual Behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment (Roles Only)
+      description: Linux distro/kernel, Wayland compositor, GPU vendor (NVIDIA/Intel/AMD), Ourio commit SHA, Zellij version, Atuin version.
+    validations:
+      required: true
