@@ -10,6 +10,7 @@ pub use crate::parser::{
     parse_wpctl_volume,
 };
 use crate::policy::{WidgetAccessPolicy, authorize_action};
+use crate::sanitize::{is_valid_bluetooth_address, is_valid_cli_operand};
 
 /// Discovered pre-existing Ouro infrastructure endpoint.
 ///
@@ -96,33 +97,16 @@ fn is_safe_runtime_dir(dir: &Path) -> bool {
 }
 
 fn validate_bluetooth_address(address: &str) -> Result<(), WidgetError> {
-    let bytes = address.as_bytes();
-    if bytes.len() != 17 {
+    if !is_valid_bluetooth_address(address) {
         return Err(WidgetError::CommandRejected {
             reason: CommandRejectReason::InvalidOperand,
         });
-    }
-    for (idx, byte) in bytes.iter().enumerate() {
-        let valid = if idx % 3 == 2 {
-            *byte == b':'
-        } else {
-            byte.is_ascii_hexdigit()
-        };
-        if !valid {
-            return Err(WidgetError::CommandRejected {
-                reason: CommandRejectReason::InvalidOperand,
-            });
-        }
     }
     Ok(())
 }
 
 fn validate_cli_operand(operand: &str) -> Result<(), WidgetError> {
-    if operand.is_empty()
-        || operand.trim() != operand
-        || operand.starts_with('-')
-        || operand.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    if !is_valid_cli_operand(operand) {
         return Err(WidgetError::CommandRejected {
             reason: CommandRejectReason::InvalidOperand,
         });
@@ -284,6 +268,20 @@ impl CommandFallbackBackend {
         let output = self.runner.run(&cmd)?;
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
+
+    fn run_text_with_unit_separator(
+        &self,
+        program: &str,
+        args: &[&str],
+    ) -> Result<String, WidgetError> {
+        let cmd = AllowedCommand::new_with_unit_separator(
+            &self.allowlist,
+            program,
+            args.iter().copied(),
+        )?;
+        let output = self.runner.run(&cmd)?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
 }
 
 impl Default for CommandFallbackBackend {
@@ -304,7 +302,7 @@ impl WidgetBackend for CommandFallbackBackend {
     fn snapshot(&self) -> Result<WidgetSnapshot, WidgetError> {
         let mut snap = WidgetSnapshot::empty(BackendKind::CommandFallback);
 
-        if let Ok(raw) = self.run_text(
+        if let Ok(raw) = self.run_text_with_unit_separator(
             &self.programs.playerctl,
             &[
                 "metadata",
