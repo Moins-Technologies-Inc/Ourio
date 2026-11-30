@@ -1,0 +1,55 @@
+//! Typed settings schema and management adapter for Ourio, Zellij, and Atuin.
+//!
+//! Exposes the full `Terminal > Ourio > ...` settings hierarchy (including
+//! `Terminal > Ourio > Zellij (multiplexer)` and Atuin OD-5 / Automation OD-8
+//! policy defaults) with strict parsing, [`validate()`], layered [`explain()`], and
+//! non-mutating [`preview()`] operations.
+//!
+//! # Examples
+//!
+//! ```
+//! use ourio_settings_adapter::{OurioSettings, preview_toml, schema, validate};
+//!
+//! let exported = schema();
+//! assert!(!exported.settings.is_empty());
+//!
+//! let current = OurioSettings::default();
+//! assert!(validate(&current).is_ok());
+//!
+//! let diff = preview_toml(&current, "[terminal.ourio.ui]\nsidebar_width_px = 320\n")
+//!     .expect("valid preview");
+//! assert_eq!(diff.changes.len(), 1);
+//! ```
+
+pub mod error;
+pub mod explain;
+mod extract;
+pub mod model;
+pub mod preview;
+mod redact;
+pub mod schema;
+pub mod validate;
+
+pub use crate::error::{DiagnosticSeverity, SettingsError, ValidationDiagnostic};
+pub use crate::explain::{
+    ConfigLayer, LayerContribution, LayerKind, SettingExplanation, explain,
+    resolve_layers,
+};
+pub use crate::model::{
+    AtuinHistoryScope, AtuinQueryBackend, AtuinSettings, AtuinSettingsPatch,
+    AutomationSettings, AutomationSettingsPatch, LinksSettings, LinksSettingsPatch,
+    OurioNamespace, OurioNamespacePatch, OurioSettings, OurioSettingsPatch,
+    OuroWardenSettings, OuroWardenSettingsPatch, PatchField, RecordingSettings,
+    RecordingSettingsPatch, SidebarPosition, StackMode, StackSettings,
+    StackSettingsPatch, TerminalNamespace, TerminalNamespacePatch, UiSettings,
+    UiSettingsPatch, WidgetsPolicy, ZellijMode, ZellijRenderMode, ZellijSettings,
+    ZellijSettingsPatch, parse_patch_toml, parse_settings_toml,
+};
+pub use crate::preview::{PreviewResult, SettingChange, preview, preview_toml};
+pub use crate::schema::{
+    BREADCRUMB_ATUIN, BREADCRUMB_AUTOMATION, BREADCRUMB_LINKS, BREADCRUMB_OUROWARDEN,
+    BREADCRUMB_RECORDING, BREADCRUMB_STACK, BREADCRUMB_UI, BREADCRUMB_ZELLIJ, Constraint,
+    SecurityImpact, SettingDescriptor, SettingValue, SettingsSchema, ValueType,
+    descriptor_for, schema,
+};
+pub use crate::validate::{validate, validate_toml};
