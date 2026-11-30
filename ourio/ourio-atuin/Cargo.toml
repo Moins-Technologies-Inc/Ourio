@@ -1,0 +1,44 @@
+[workspace]
+
+[package]
+name = "ourio-atuin"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Embedded Atuin client adapter with schema-skew guard, local-only privacy config, and Ourio sidecar session correlation"
+
+[dependencies]
+atuin-client = { version = "=18.25.1", default-features = false }
+atuin-common = { version = "=18.25.1", default-features = false, features = ["sqlite"] }
+log = "0.4.35"
+rusqlite = { version = "0.32.1", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt", "time"] }
+toml = "1.2.2"
+tracing = "0.1.44"
+
+[dev-dependencies]
+jiff = "1.0.2"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros"] }
+tracing-subscriber = { version = "0.3.23", features = ["fmt"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+
+[lints.cargo]
+unused_dependencies = "deny"
