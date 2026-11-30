@@ -6,12 +6,18 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
-description = "Opt-in Unix domain socket and JSON-RPC 2.0 automation server for Ourio"
+description = "Opt-in Unix domain socket JSON-RPC 2.0 automation server, Rust SDK, and ourio-ctl CLI for Ourio"
 publish = false
 
+[[bin]]
+name = "ourio-ctl"
+path = "src/bin/ourio-ctl.rs"
+
 [dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"
-rustix = { version = "1", default-features = false, features = ["fs", "net", "process"] }
+rustix = { version = "1", default-features = false, features = ["fs", "net", "process", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
