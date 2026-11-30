@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "ourio-a11y-keymap"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Linux AccessKit accessibility tree builder and Ourio/Zellij KDL keymap conflict detector"
+
+[dependencies]
+accesskit = { version = "0.25", default-features = false }
+thiserror = "2"
+tracing = "0.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.cargo]
+unused_dependencies = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
