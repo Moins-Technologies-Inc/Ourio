@@ -3334,6 +3334,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ourio-stack"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4079,6 +4091,7 @@ dependencies = [
  "objc-rs 0.3.2",
  "onig",
  "onig_sys",
+ "ourio-stack",
  "parking_lot",
  "pretty_assertions",
  "rapidhash",

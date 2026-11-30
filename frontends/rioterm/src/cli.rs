@@ -54,6 +54,10 @@ pub struct TerminalOptions {
     /// Set the Wayland app_id or X11 WM_CLASS (Linux/BSD only)
     #[clap(long)]
     pub app_id: Option<String>,
+
+    /// Bypass the default Ourio + Zellij + Atuin stack and launch a plain shell
+    #[clap(long)]
+    pub plain: bool,
 }
 
 impl TerminalOptions {
@@ -65,6 +69,8 @@ impl TerminalOptions {
             title: self.title.clone(),
             title_placeholder: self.title_placeholder.clone(),
             hold: self.hold,
+            plain: self.plain,
+            stack: None,
         }
     }
 
@@ -82,6 +88,21 @@ impl TerminalOptions {
     }
 }
 
+/// Startup-resolved pure Ourio stack overrides re-applied on config reload
+/// without mutating process-global environment variables.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StackOverride {
+    /// Stack-selected shell (e.g. Zellij) applied only when neither CLI `-e`
+    /// nor `config.shell.program` explicitly overrides the session shell.
+    pub shell: Option<Shell>,
+    /// Environment variable keys to purge from `config.env_vars`.
+    pub env_remove: Vec<String>,
+    /// Environment variables to inject into `config.env_vars`.
+    pub env_set: Vec<(String, String)>,
+    /// Keys in `env_set` that force-override any existing `config.env_vars` entry.
+    pub env_force: Vec<String>,
+}
+
 /// Launch flags applied on top of the config file, at startup and on reload.
 #[derive(Clone, Debug, Default)]
 pub struct Overrides {
@@ -91,6 +112,8 @@ pub struct Overrides {
     title: Option<String>,
     title_placeholder: Option<String>,
     hold: bool,
+    plain: bool,
+    stack: Option<StackOverride>,
 }
 
 /// Canonicalizes `--working-dir`, or warns and returns None when it is
@@ -125,6 +148,67 @@ fn resolve_working_dir(path: &str) -> Option<String> {
 }
 
 impl Overrides {
+    /// Whether `--plain` was passed to bypass the default Ourio stack.
+    #[cfg(any(target_os = "linux", test))]
+    pub fn plain(&self) -> bool {
+        self.plain
+    }
+
+    /// Whether an explicit CLI `-e` command override was provided.
+    #[cfg(any(target_os = "linux", test))]
+    pub fn has_shell(&self) -> bool {
+        self.shell.is_some()
+    }
+
+    /// Stores the startup-resolved pure stack override so live config reloads
+    /// preserve it without mutating process-global environment variables.
+    #[cfg(any(target_os = "linux", test))]
+    pub fn set_stack(&mut self, stack: StackOverride) {
+        self.stack = Some(stack);
+    }
+
+    /// Applies the startup-resolved pure stack override to `config`.
+    pub fn apply_stack(&self, config: &mut rio_backend::config::Config) {
+        let Some(stack) = &self.stack else {
+            return;
+        };
+
+        let has_explicit_shell = self.shell.is_some() || config.shell.program.is_some();
+        if stack.shell.is_some() && has_explicit_shell {
+            return;
+        }
+
+        if !stack.env_remove.is_empty() {
+            config.env_vars.retain(|entry| {
+                let key = entry.split_once('=').map_or(entry.as_str(), |(k, _)| k);
+                !stack.env_remove.iter().any(|removed| removed == key)
+            });
+        }
+
+        for (key, value) in &stack.env_set {
+            let force = stack.env_force.iter().any(|k| k == key);
+            if force {
+                config
+                    .env_vars
+                    .retain(|entry| entry.split_once('=').is_none_or(|(k, _)| k != key));
+                config.env_vars.push(format!("{key}={value}"));
+            } else {
+                let already_set = config
+                    .env_vars
+                    .iter()
+                    .any(|entry| entry.split_once('=').is_some_and(|(k, _)| k == key));
+                if !already_set {
+                    config.env_vars.push(format!("{key}={value}"));
+                }
+            }
+        }
+
+        if let Some(stack_shell) = &stack.shell {
+            config.shell = stack_shell.clone();
+            config.use_fork = false;
+        }
+    }
+
     /// Applies the platform blocks, then the launch flags, to a freshly
     /// loaded config.
     pub fn apply(&self, config: &mut rio_backend::config::Config) {
@@ -151,6 +235,8 @@ impl Overrides {
         if std::path::Path::new("/.flatpak-info").exists() {
             config.use_fork = false;
         }
+
+        self.apply_stack(config);
     }
 }
 
@@ -211,5 +297,151 @@ mod tests {
             .overrides()
             .apply(&mut config);
         assert!(config.hold);
+    }
+
+    #[test]
+    fn plain_flag_sets_plain_override() {
+        assert!(!options(&[]).overrides().plain);
+        assert!(options(&["--plain"]).overrides().plain);
+    }
+
+    #[test]
+    fn stack_override_survives_update_config_reload() {
+        let mut overrides = options(&[]).overrides();
+        overrides.set_stack(StackOverride {
+            shell: Some(Shell {
+                program: Some("/usr/bin/zellij".to_string()),
+                args: vec![
+                    "--config-dir".to_string(),
+                    "/tmp/xdg/ourio/zellij".to_string(),
+                ],
+            }),
+            env_remove: Vec::new(),
+            env_set: vec![
+                (
+                    "ZELLIJ_CONFIG_DIR".to_string(),
+                    "/tmp/xdg/ourio/zellij".to_string(),
+                ),
+                ("OURIO_STACK_MODE".to_string(), "default".to_string()),
+            ],
+            env_force: vec!["OURIO_STACK_MODE".to_string()],
+        });
+
+        let mut startup_cfg = Config::default();
+        overrides.apply(&mut startup_cfg);
+        assert_eq!(
+            startup_cfg.shell.program.as_deref(),
+            Some("/usr/bin/zellij")
+        );
+        assert!(!startup_cfg.use_fork);
+
+        let mut reloaded_cfg = Config::default();
+        overrides.apply(&mut reloaded_cfg);
+        assert_eq!(
+            reloaded_cfg.shell.program.as_deref(),
+            Some("/usr/bin/zellij")
+        );
+        assert!(!reloaded_cfg.use_fork);
+        assert!(reloaded_cfg
+            .env_vars
+            .iter()
+            .any(|e| e == "ZELLIJ_CONFIG_DIR=/tmp/xdg/ourio/zellij"));
+        assert!(reloaded_cfg
+            .env_vars
+            .iter()
+            .any(|e| e == "OURIO_STACK_MODE=default"));
+    }
+
+    #[test]
+    fn explicit_cli_command_or_config_shell_bypasses_zellij_stack_injection() {
+        let zellij_stack = StackOverride {
+            shell: Some(Shell {
+                program: Some("/usr/bin/zellij".to_string()),
+                args: vec!["--config-dir".to_string(), "/tmp/z".to_string()],
+            }),
+            env_remove: Vec::new(),
+            env_set: vec![
+                ("ZELLIJ_CONFIG_DIR".to_string(), "/tmp/z".to_string()),
+                ("OURIO_STACK_MODE".to_string(), "default".to_string()),
+            ],
+            env_force: vec!["OURIO_STACK_MODE".to_string()],
+        };
+
+        let mut cli_cmd_overrides = options(&["-e", "htop"]).overrides();
+        cli_cmd_overrides.set_stack(zellij_stack.clone());
+        let mut cfg_cli = Config::default();
+        cli_cmd_overrides.apply(&mut cfg_cli);
+        assert_eq!(cfg_cli.shell.program.as_deref(), Some("htop"));
+        assert!(!cfg_cli.use_fork);
+        assert!(!cfg_cli
+            .env_vars
+            .iter()
+            .any(|e| e.starts_with("ZELLIJ_CONFIG_DIR=")));
+        assert!(!cfg_cli
+            .env_vars
+            .iter()
+            .any(|e| e == "OURIO_STACK_MODE=default"));
+
+        let mut plain_overrides = options(&[]).overrides();
+        plain_overrides.set_stack(zellij_stack);
+        let mut cfg_user_shell = Config::default();
+        cfg_user_shell.shell.program = Some("/bin/bash".to_string());
+        plain_overrides.apply(&mut cfg_user_shell);
+        assert_eq!(cfg_user_shell.shell.program.as_deref(), Some("/bin/bash"));
+        assert!(!cfg_user_shell
+            .env_vars
+            .iter()
+            .any(|e| e.starts_with("ZELLIJ_CONFIG_DIR=")));
+        assert!(!cfg_user_shell
+            .env_vars
+            .iter()
+            .any(|e| e == "OURIO_STACK_MODE=default"));
+    }
+
+    #[test]
+    fn plain_stack_override_purges_env_remove_and_force_overrides_mode() {
+        let mut overrides = options(&["--plain"]).overrides();
+        overrides.set_stack(StackOverride {
+            shell: None,
+            env_remove: vec![
+                "OURIO_PLUGIN_BRIDGE".to_string(),
+                "ZELLIJ_CONFIG_DIR".to_string(),
+                "ATUIN_CONFIG_DIR".to_string(),
+            ],
+            env_set: vec![
+                ("OURIO_STACK_MODE".to_string(), "plain".to_string()),
+                ("XDG_DATA_DIRS".to_string(), "/usr/share".to_string()),
+            ],
+            env_force: vec!["OURIO_STACK_MODE".to_string(), "XDG_DATA_DIRS".to_string()],
+        });
+
+        let mut cfg = Config {
+            env_vars: vec![
+                "OURIO_PLUGIN_BRIDGE=1".to_string(),
+                "ZELLIJ_CONFIG_DIR=/stale".to_string(),
+                "ATUIN_CONFIG_DIR=/stale".to_string(),
+                "OURIO_STACK_MODE=default".to_string(),
+                "KEEP_ME=yes".to_string(),
+            ],
+            ..Config::default()
+        };
+        overrides.apply(&mut cfg);
+
+        assert!(!cfg
+            .env_vars
+            .iter()
+            .any(|e| e.starts_with("OURIO_PLUGIN_BRIDGE=")));
+        assert!(!cfg
+            .env_vars
+            .iter()
+            .any(|e| e.starts_with("ZELLIJ_CONFIG_DIR=")));
+        assert!(!cfg
+            .env_vars
+            .iter()
+            .any(|e| e.starts_with("ATUIN_CONFIG_DIR=")));
+        assert!(cfg.env_vars.iter().any(|e| e == "OURIO_STACK_MODE=plain"));
+        assert!(!cfg.env_vars.iter().any(|e| e == "OURIO_STACK_MODE=default"));
+        assert!(cfg.env_vars.iter().any(|e| e == "XDG_DATA_DIRS=/usr/share"));
+        assert!(cfg.env_vars.iter().any(|e| e == "KEEP_ME=yes"));
     }
 }

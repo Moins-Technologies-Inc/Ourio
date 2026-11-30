@@ -15,6 +15,7 @@ members = [
     "librio",
     "librio-wasm",
     "libsugarloaf",
+    "ourio/ourio-stack",
 ]
 resolver = "2"
 
@@ -42,6 +43,7 @@ rio-fonts = { path = "rio-fonts", version = "0.6.0" }
 rio-vt = { path = "rio-vt", version = "0.6.0" }
 rio-grid = { path = "rio-grid", version = "0.6.0" }
 rio-unicode = { path = "rio-unicode", version = "0.6.0" }
+ourio-stack = { path = "ourio/ourio-stack" }
 
 raw-window-handle = { version = "0.6.2", features = ["std"] }
 parking_lot = { version = "0.12.5", features = [
