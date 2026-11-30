@@ -1,0 +1,62 @@
+name: Ourio Feature / Milestone Task
+description: Propose or track an Ourio native-stack feature, spike, or decision.
+title: "[OUR-xxx] "
+labels: ["feature", "P2"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Follow `docs/ourio/PLAN.md` and `docs/ourio/OWNER-DIRECTIVE.md`. Do not include real machine names, usernames, emails, LAN IPs, or absolute home paths.
+  - type: input
+    id: requirement-ids
+    attributes:
+      label: Requirement IDs
+      description: Stable IDs from `docs/ourio/OWNER-DIRECTIVE.md` (e.g. `OUR-007, OUR-008`).
+      placeholder: OUR-001
+    validations:
+      required: true
+  - type: dropdown
+    id: milestone
+    attributes:
+      label: Milestone
+      options:
+        - M0 — Governance, Fork Hygiene & Default Stack Baseline
+        - M1 — Native Workspace Switcher, Sidebar, Overview & OurioPicker
+        - M2 — Zellij Integration Core (Phase 1 Bridge, Sizing & Protocols)
+        - M3 — Native Atuin Integration & Scoped History Search
+        - M4 — Clean Hermes Agent Recovery & Session Resurrection
+        - M5 — Native Per-Pane RenderFrame Client & Graphics/State Parity
+        - M6 — Visual Layout Editor & Versioned Native Plugin Bridge
+        - M7 — Terminal Automation API (SDK/Socket/JSON-RPC/CLI/MCP)
+        - M8 — Wayland Desktop & QoL Suite
+        - M9 — Settings Adapter, OuroWarden Bridge & Performance Sign-Off
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope & Dependencies
+      description: What is in scope, what is out of scope, and any blocking issue keys or owner decisions (`OD-x`).
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Concrete, checkable criteria (`- [ ] ...`).
+    validations:
+      required: true
+  - type: textarea
+    id: tests
+    attributes:
+      label: Target Tests & Verification
+      description: Unit, integration, fuzz, or headless Wayland GPU tests to run on the workstation.
+    validations:
+      required: true
+  - type: textarea
+    id: security-perf
+    attributes:
+      label: Security, Privacy & Performance Notes
+      description: Trust boundaries, redaction/privacy guarantees, and performance budgets affected.
+    validations:
+      required: false
