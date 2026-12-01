@@ -57,6 +57,28 @@ pub enum HermesRecoveryError {
         reason: &'static str,
     },
 
+    /// A serialization policy attempted to enable pane viewport serialization
+    /// for an alt-screen or Hermes Agent pane.
+    #[error("viewport serialization hygiene violation for {workload} pane")]
+    ViewportHygieneViolation {
+        /// Workload classification that requires `serialize_pane_viewport false`.
+        workload: &'static str,
+    },
+
+    /// A recovery action was invalid or incompatible with the requested operation.
+    #[error("invalid recovery action: {reason}")]
+    InvalidAction {
+        /// Human-readable validation failure reason.
+        reason: &'static str,
+    },
+
+    /// An argv vector passed to Zellij resurrection registration failed validation.
+    #[error("invalid resurrection argv: {reason}")]
+    InvalidArgv {
+        /// Human-readable validation failure reason.
+        reason: &'static str,
+    },
+
     /// A breadcrumb file or one of its ancestor directories is a symbolic link.
     #[error("refusing symbolic link at {}", path.display())]
     SymlinkRejected {
