@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "ourio-osc-parity"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Streaming OSC 7, OSC 133, OSC 7501, and Kitty graphics conformance parser and state tracker for Ourio"
+
+[dependencies]
+base64 = "0.22"
+flate2 = "1"
+thiserror = "2"
+tracing = "0.1"
+
+[lints.cargo]
+unused_dependencies = "deny"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
