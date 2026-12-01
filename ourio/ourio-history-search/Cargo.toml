@@ -1,0 +1,39 @@
+[workspace]
+
+[package]
+name = "ourio-history-search"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Per-tab, combined, and hierarchically scoped history search with strict source separation and incognito controls"
+
+[dependencies]
+ourio-atuin = { path = "../ourio-atuin" }
+ourio-session-map = { path = "../ourio-session-map" }
+rusqlite = { version = "0.32.1", default-features = false, features = ["bundled"] }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+
+[dev-dependencies]
+atuin-client = { version = "=18.25.1", default-features = false }
+jiff = "1.0.2"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros"] }
+tracing-subscriber = { version = "0.3.23", features = ["fmt"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+
+[lints.cargo]
+unused_dependencies = "deny"
