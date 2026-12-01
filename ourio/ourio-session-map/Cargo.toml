@@ -1,0 +1,33 @@
+[workspace]
+
+[package]
+name = "ourio-session-map"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Metadata-only SQLite WAL sidecar correlation store mapping ATUIN_SESSION UUIDs across Zellij resurrections"
+
+[dependencies]
+rusqlite = { version = "0.32.1", default-features = false, features = ["bundled"] }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+
+[lints.cargo]
+unused_dependencies = "deny"
