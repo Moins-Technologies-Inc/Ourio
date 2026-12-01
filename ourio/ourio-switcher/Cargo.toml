@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "ourio-switcher"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+description = "Native sidebar workspace switcher, fuzzy overview, and unified OurioPicker compatibility engine for Ourio."
+publish = false
+
+[dependencies]
+ourio-workspace = { path = "../ourio-workspace" }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+tracing = "0.1.41"
+
+[lints.cargo]
+unused_dependencies = "deny"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
