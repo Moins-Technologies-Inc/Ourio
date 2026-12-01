@@ -17,6 +17,8 @@
 
 mod auth;
 mod backend;
+pub mod cli;
+mod client;
 mod config;
 mod dispatch;
 mod error;
@@ -28,6 +30,7 @@ pub use backend::{
     AutomationBackend, InMemoryBackend, PaneInfo, ServerStatus, SessionInfo, TabInfo, WindowInfo,
     WorkspaceInfo,
 };
+pub use client::{AutomationClient, ClientError};
 pub use config::{
     AutomationConfig, DEFAULT_IO_TIMEOUT, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_FRAME_BYTES,
     MAX_IO_TIMEOUT, MIN_IO_TIMEOUT, MIN_MAX_CONNECTIONS, MIN_MAX_FRAME_BYTES,
