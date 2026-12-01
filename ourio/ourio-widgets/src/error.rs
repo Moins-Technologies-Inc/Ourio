@@ -2,9 +2,55 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::model::{BackendKind, WidgetKind};
+
+/// Severity classification for widget configuration diagnostics.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_widgets::DiagnosticSeverity;
+///
+/// assert_ne!(DiagnosticSeverity::Warning, DiagnosticSeverity::Error);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiagnosticSeverity {
+    /// Non-blocking warning or security notice.
+    Warning,
+    /// Blocking validation failure.
+    Error,
+}
+
+/// Structured diagnostic produced by widget configuration validation.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_widgets::{ConfigDiagnostic, DiagnosticSeverity};
+///
+/// let diag = ConfigDiagnostic {
+///     code: "invalid_widget_id".to_owned(),
+///     key: "terminal.ourio.widgets.layout".to_owned(),
+///     severity: DiagnosticSeverity::Error,
+///     message: "widget identifier is invalid".to_owned(),
+/// };
+/// assert_eq!(diag.severity, DiagnosticSeverity::Error);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigDiagnostic {
+    /// Stable machine-readable diagnostic code.
+    pub code: String,
+    /// Canonical setting key path (`terminal.ourio.widgets.*`).
+    pub key: String,
+    /// Severity level.
+    pub severity: DiagnosticSeverity,
+    /// Human-readable description without secrets or user content.
+    pub message: String,
+}
 
 /// Reason an external fallback command was rejected before execution.
 ///
@@ -151,5 +197,30 @@ pub enum WidgetError {
         widget: WidgetKind,
         /// Static action identifier.
         action: &'static str,
+    },
+
+    /// Widget TOML configuration failed to parse.
+    #[error("failed to parse widget configuration: {message}")]
+    ConfigParse {
+        /// Sanitized TOML parser error message.
+        message: String,
+    },
+
+    /// Widget TOML configuration failed to render.
+    #[error("failed to render widget configuration: {message}")]
+    ConfigRender {
+        /// TOML serialization error message.
+        message: String,
+    },
+
+    /// Widget configuration violated one or more validation rules.
+    #[error("widget configuration validation failed ({} error(s))", .0.len())]
+    ConfigValidation(Vec<ConfigDiagnostic>),
+
+    /// Requested setting key is not registered in the widget schema.
+    #[error("unknown widget setting key '{key}'")]
+    UnknownSettingKey {
+        /// Setting key path that was queried.
+        key: String,
     },
 }
