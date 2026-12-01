@@ -1,6 +1,10 @@
 //! Safe argv and POSIX shell-quoted command builder for Hermes Agent resurrection.
 
+use std::fmt;
+use std::ops::Deref;
 use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::HermesRecoveryError;
 
@@ -26,8 +30,19 @@ const FORBIDDEN_SHELL_METACHARS: &[char] =
 /// assert_eq!(id.as_str(), "ses_2026_01");
 /// assert!(SessionId::new("-bad").is_err());
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
 pub struct SessionId(String);
+
+impl<'de> Deserialize<'de> for SessionId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::new(raw).map_err(serde::de::Error::custom)
+    }
+}
 
 impl SessionId {
     /// Validates and constructs a [`SessionId`].
@@ -69,6 +84,151 @@ impl SessionId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// Validated absolute working directory path with no traversal (`..`), control
+/// characters, or shell metacharacters.
+///
+/// Enforces validation on both construction and `serde::Deserialize`.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use ourio_hermes::ValidatedCwd;
+///
+/// let cwd = ValidatedCwd::new(Path::new("/srv/test/repo")).expect("valid cwd");
+/// assert_eq!(cwd.as_path(), Path::new("/srv/test/repo"));
+/// assert!(ValidatedCwd::new(Path::new("../escape")).is_err());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct ValidatedCwd(PathBuf);
+
+impl ValidatedCwd {
+    /// Validates and constructs a [`ValidatedCwd`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesRecoveryError::InvalidCwd`] if `path` is not a valid
+    /// UTF-8 absolute path or contains `..`, control characters, or shell
+    /// metacharacters.
+    pub fn new(path: impl AsRef<Path>) -> Result<Self, HermesRecoveryError> {
+        validate_cwd(path.as_ref()).map(Self)
+    }
+
+    /// Returns the validated working directory as a [`Path`] slice.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Consumes this wrapper and returns the underlying [`PathBuf`].
+    #[must_use]
+    pub fn into_path_buf(self) -> PathBuf {
+        self.0
+    }
+}
+
+impl AsRef<Path> for ValidatedCwd {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Deref for ValidatedCwd {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl fmt::Display for ValidatedCwd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0.display())
+    }
+}
+
+impl<'de> Deserialize<'de> for ValidatedCwd {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = PathBuf::deserialize(deserializer)?;
+        Self::new(raw).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Validated executable binary name or absolute path.
+///
+/// Enforces validation on both construction and `serde::Deserialize`.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_hermes::ValidatedBinary;
+///
+/// let bin = ValidatedBinary::new("/bin/sh").expect("valid binary");
+/// assert_eq!(bin.as_str(), "/bin/sh");
+/// assert!(ValidatedBinary::new("/bin/sh;id").is_err());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct ValidatedBinary(String);
+
+impl ValidatedBinary {
+    /// Validates and constructs a [`ValidatedBinary`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesRecoveryError::InvalidBinary`] if `raw` is not a valid
+    /// bare executable name or clean absolute path.
+    pub fn new(raw: impl AsRef<str>) -> Result<Self, HermesRecoveryError> {
+        validate_binary(raw.as_ref()).map(Self)
+    }
+
+    /// Returns the validated binary name or path as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Consumes this wrapper and returns the underlying [`String`].
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for ValidatedBinary {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for ValidatedBinary {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl fmt::Display for ValidatedBinary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ValidatedBinary {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::new(raw).map_err(serde::de::Error::custom)
     }
 }
 

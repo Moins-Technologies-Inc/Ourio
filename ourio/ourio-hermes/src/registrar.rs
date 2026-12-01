@@ -7,11 +7,28 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::command::{ResumeCommand, validate_binary};
+use crate::command::{ResumeCommand, validate_binary, validate_cwd};
 use crate::error::HermesRecoveryError;
 
 /// Default timeout for a `zellij action set-resurrect-command` invocation.
 pub const DEFAULT_REGISTRAR_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Zellij CLI action subcommand used to register pane resurrection commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZellijResurrectionSubcommand {
+    /// Stock Zellij `v0.46.1` subcommand name (`set-resurrect-command`).
+    SetResurrectCommand,
+}
+
+impl ZellijResurrectionSubcommand {
+    /// Returns the exact CLI action subcommand token passed to `zellij action`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SetResurrectCommand => "set-resurrect-command",
+        }
+    }
+}
 
 /// Maximum stderr bytes retained when reporting a failed Zellij invocation.
 const MAX_STDERR_BYTES: u64 = 4096;
@@ -74,22 +91,29 @@ impl Drop for ChildGuard {
 #[derive(Debug, Clone)]
 pub struct ZellijResurrectionRegistrar {
     zellij_binary: PathBuf,
+    subcommand: ZellijResurrectionSubcommand,
     session_name: Option<String>,
     pane_id: Option<String>,
+    socket_dir: Option<PathBuf>,
     timeout: Duration,
 }
 
 impl ZellijResurrectionRegistrar {
     /// Creates a new registrar targeting the given `zellij` binary path or name.
     ///
-    /// Binary validation is also enforced when [`Self::register`] or
-    /// [`Self::clear`] is called. Prefer [`Self::try_new`] to validate eagerly.
+    /// Uses stock Zellij `v0.46.1` [`ZellijResurrectionSubcommand::SetResurrectCommand`].
+    ///
+    /// Binary validation is also enforced when [`Self::register`],
+    /// [`Self::register_argv`], or [`Self::clear`] is called. Prefer
+    /// [`Self::try_new`] or [`Self::for_zellij_v0_46`] to validate eagerly.
     #[must_use]
     pub fn new(zellij_binary: impl AsRef<Path>) -> Self {
         Self {
             zellij_binary: zellij_binary.as_ref().to_path_buf(),
+            subcommand: ZellijResurrectionSubcommand::SetResurrectCommand,
             session_name: None,
             pane_id: None,
+            socket_dir: None,
             timeout: DEFAULT_REGISTRAR_TIMEOUT,
         }
     }
@@ -104,6 +128,52 @@ impl ZellijResurrectionRegistrar {
     pub fn try_new(zellij_binary: impl AsRef<Path>) -> Result<Self, HermesRecoveryError> {
         let validated = validate_zellij_binary(zellij_binary.as_ref())?;
         Ok(Self::new(validated))
+    }
+
+    /// Creates a validated registrar configured for stock Zellij `v0.46.1`
+    /// `action set-resurrect-command`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesRecoveryError::InvalidBinary`] if `zellij_binary` fails
+    /// strict binary validation.
+    pub fn for_zellij_v0_46(
+        zellij_binary: impl AsRef<Path>,
+    ) -> Result<Self, HermesRecoveryError> {
+        Ok(Self::try_new(zellij_binary)?
+            .with_subcommand(ZellijResurrectionSubcommand::SetResurrectCommand))
+    }
+
+    /// Sets an explicit `ZELLIJ_SOCKET_DIR` environment variable on the spawned
+    /// `zellij` child process (for isolated or disposable sessions).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesRecoveryError::InvalidCwd`] if `dir` fails strict
+    /// absolute path validation.
+    pub fn with_socket_dir(
+        mut self,
+        dir: impl AsRef<Path>,
+    ) -> Result<Self, HermesRecoveryError> {
+        let validated = validate_cwd(dir.as_ref())?;
+        self.socket_dir = Some(validated);
+        Ok(self)
+    }
+
+    /// Overrides the Zellij action subcommand used for registration and clearing.
+    #[must_use]
+    pub const fn with_subcommand(
+        mut self,
+        subcommand: ZellijResurrectionSubcommand,
+    ) -> Self {
+        self.subcommand = subcommand;
+        self
+    }
+
+    /// Returns the configured Zellij action subcommand.
+    #[must_use]
+    pub const fn subcommand(&self) -> ZellijResurrectionSubcommand {
+        self.subcommand
     }
 
     /// Sets an explicit `--session=<name>` flag on the `zellij` invocation.
@@ -173,7 +243,7 @@ impl ZellijResurrectionRegistrar {
     }
 
     /// Registers `cmd` as the pane's resurrection command in Zellij via
-    /// `zellij [--session=<name>] action set-resurrect-command [--pane-id=<id>] --cwd=<cwd> -- <argv...>`.
+    /// `zellij [--session=<name>] action <subcommand> [--pane-id=<id>] --cwd=<cwd> -- <argv...>`.
     ///
     /// # Errors
     ///
@@ -188,11 +258,66 @@ impl ZellijResurrectionRegistrar {
         args.push(cwd_flag);
         args.push(OsString::from("--"));
         args.extend(cmd.argv().into_iter().map(OsString::from));
+        tracing::debug!(
+            subcommand = self.subcommand.as_str(),
+            has_pane_id = self.pane_id.is_some(),
+            argc = cmd.argv().len(),
+            "registering Hermes resurrection command via Zellij"
+        );
+        self.run_zellij(&args)
+    }
+
+    /// Registers an arbitrary validated command strictly via argv (zero shell
+    /// interpolation) for a pane's resurrection command.
+    ///
+    /// Validates `cwd` via strict CWD checks, `argv[0]` via strict binary checks,
+    /// and ensures no argument contains control characters or NUL bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesRecoveryError::InvalidArgv`],
+    /// [`HermesRecoveryError::InvalidBinary`], [`HermesRecoveryError::InvalidCwd`],
+    /// [`HermesRecoveryError::RegistrarSpawnFailed`],
+    /// [`HermesRecoveryError::RegistrarTimedOut`], or
+    /// [`HermesRecoveryError::RegistrarFailed`] on failure.
+    pub fn register_argv(
+        &self,
+        cwd: &Path,
+        argv: &[String],
+    ) -> Result<(), HermesRecoveryError> {
+        let Some((program, rest)) = argv.split_first() else {
+            return Err(HermesRecoveryError::InvalidArgv {
+                reason: "argv must contain at least one program element",
+            });
+        };
+        let validated_program = validate_binary(program)?;
+        for arg in rest {
+            if arg.chars().any(char::is_control) {
+                return Err(HermesRecoveryError::InvalidArgv {
+                    reason: "argv elements must not contain control characters or NUL",
+                });
+            }
+        }
+        let validated_cwd = validate_cwd(cwd)?;
+
+        let mut args = self.base_args();
+        let mut cwd_flag = OsString::from("--cwd=");
+        cwd_flag.push(validated_cwd.as_os_str());
+        args.push(cwd_flag);
+        args.push(OsString::from("--"));
+        args.push(OsString::from(validated_program));
+        args.extend(rest.iter().map(OsString::from));
+        tracing::debug!(
+            subcommand = self.subcommand.as_str(),
+            has_pane_id = self.pane_id.is_some(),
+            argc = argv.len(),
+            "registering argv resurrection command via Zellij"
+        );
         self.run_zellij(&args)
     }
 
     /// Clears a previously registered resurrection command via
-    /// `zellij [--session=<name>] action set-resurrect-command [--pane-id=<id>] --clear`.
+    /// `zellij [--session=<name>] action <subcommand> [--pane-id=<id>] --clear`.
     ///
     /// # Errors
     ///
@@ -203,6 +328,11 @@ impl ZellijResurrectionRegistrar {
     pub fn clear(&self) -> Result<(), HermesRecoveryError> {
         let mut args = self.base_args();
         args.push(OsString::from("--clear"));
+        tracing::debug!(
+            subcommand = self.subcommand.as_str(),
+            has_pane_id = self.pane_id.is_some(),
+            "clearing Zellij resurrection command"
+        );
         self.run_zellij(&args)
     }
 
@@ -212,7 +342,7 @@ impl ZellijResurrectionRegistrar {
             args.push(OsString::from(format!("--session={session}")));
         }
         args.push(OsString::from("action"));
-        args.push(OsString::from("set-resurrect-command"));
+        args.push(OsString::from(self.subcommand.as_str()));
         if let Some(pane_id) = &self.pane_id {
             args.push(OsString::from(format!("--pane-id={pane_id}")));
         }
@@ -224,13 +354,15 @@ impl ZellijResurrectionRegistrar {
 
         let started = Instant::now();
         let mut child = loop {
-            match Command::new(&validated_bin)
-                .args(args)
+            let mut cmd = Command::new(&validated_bin);
+            cmd.args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-            {
+                .stderr(Stdio::piped());
+            if let Some(socket_dir) = &self.socket_dir {
+                cmd.env("ZELLIJ_SOCKET_DIR", socket_dir);
+            }
+            match cmd.spawn() {
                 Ok(child) => break child,
                 Err(source)
                     if source.kind() == io::ErrorKind::ExecutableFileBusy

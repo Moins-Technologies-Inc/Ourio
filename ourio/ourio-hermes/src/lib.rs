@@ -1,11 +1,19 @@
-//! Clean Hermes Agent session resurrection wrapper for Ourio and Zellij (`OUR-M4-1`).
+//! Production Hermes Agent session resurrection and alt-screen hygiene for
+//! Ourio and Zellij (`OUR-M4-1` / `OUR-M4-2`).
 //!
 //! Provides:
 //! - Safe argv and POSIX shell-quoted command construction ([`ResumeCommand`], [`SessionId`])
-//! - Argv-only `zellij action set-resurrect-command` registration ([`ZellijResurrectionRegistrar`])
+//! - Argv-only Zellij `v0.46.1` `action set-resurrect-command` registration
+//!   ([`ZellijResurrectionRegistrar`])
 //! - Hardened read-only breadcrumb lookup under `$HERMES_HOME/terminal-sessions/`
 //!   ([`BreadcrumbResolver`])
-//! - Zellij KDL/CLI serialization policy generation ([`SessionSerializationPolicy`])
+//! - Alt-screen workload classification and DECSET/DECRST tracking
+//!   ([`AltScreenClassifier`], [`AltScreenTracker`], [`PaneWorkloadKind`])
+//! - Zellij KDL/CLI serialization policy enforcing `serialize_pane_viewport false`
+//!   for alt-screen and Hermes Agent panes ([`SessionSerializationPolicy`])
+//! - Structured resurrection status, sanitized failure diagnostic banners, and
+//!   one-click fresh-shell recovery ([`ResurrectionStatus`], [`RecoveryBanner`],
+//!   [`RecoveryAction`], [`HermesRecoveryLifecycle`])
 //!
 //! # Examples
 //!
@@ -28,18 +36,33 @@
 //! assert!(policy.to_kdl().contains("serialize_pane_viewport false"));
 //! ```
 
+pub mod alt_screen;
+pub mod banner;
 pub mod breadcrumb;
 pub mod command;
 pub mod error;
+pub mod lifecycle;
 pub mod policy;
 pub mod registrar;
 
+pub use alt_screen::{
+    AltScreenClassifier, AltScreenTracker, PaneObservation, PaneWorkloadKind,
+    SanitizedProgram,
+};
+pub use banner::{
+    BannerSeverity, MAX_BANNER_DETAIL_LEN, RecoveryAction, RecoveryBanner,
+    RecoveryFailureReason, ResurrectionStatus, SanitizedBannerText, sanitize_banner_text,
+};
 pub use breadcrumb::{
     Breadcrumb, BreadcrumbResolver, DEFAULT_MAX_BREADCRUMB_AGE, MAX_BREADCRUMB_BYTES,
 };
 pub use command::{
-    MAX_SESSION_ID_LEN, ResumeCommand, ResumeMode, SessionId, posix_shell_quote,
+    MAX_SESSION_ID_LEN, ResumeCommand, ResumeMode, SessionId, ValidatedBinary,
+    ValidatedCwd, posix_shell_quote,
 };
 pub use error::HermesRecoveryError;
+pub use lifecycle::{HermesRecoveryLifecycle, ResurrectionOutcome};
 pub use policy::SessionSerializationPolicy;
-pub use registrar::{DEFAULT_REGISTRAR_TIMEOUT, ZellijResurrectionRegistrar};
+pub use registrar::{
+    DEFAULT_REGISTRAR_TIMEOUT, ZellijResurrectionRegistrar, ZellijResurrectionSubcommand,
+};
