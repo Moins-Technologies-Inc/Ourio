@@ -165,6 +165,31 @@ impl OurioFrontendHost {
             return false;
         }
 
+        if state == ElementState::Pressed
+            && modifiers.control_key()
+            && modifiers.shift_key()
+            && !modifiers.alt_key()
+            && !modifiers.super_key()
+        {
+            if let Key::Character(text) = logical_key {
+                match text.as_str().to_ascii_lowercase().as_str() {
+                    "b" => {
+                        let _ = self.toggle_switcher();
+                        return true;
+                    }
+                    "o" => {
+                        let _ = self.toggle_overview();
+                        return true;
+                    }
+                    "h" => {
+                        let _ = self.toggle_history_palette();
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         let overlay_open = self
             .runtime
             .workspace()
@@ -180,6 +205,7 @@ impl OurioFrontendHost {
         if state != ElementState::Pressed {
             return false;
         }
+
         let Some(logical) = map_winit_key(logical_key) else {
             return false;
         };
@@ -280,29 +306,24 @@ impl OurioFrontendHost {
         let _routed = self.runtime.on_mouse(&ev);
     }
 
+    /// Drain queued live `RenderFrame` payloads from the socket transport.
+    ///
+    /// Strict no-op returning `0` in `--plain` mode or when disconnected.
+    pub fn drain_live_frames(&mut self) -> usize {
+        self.runtime.drain_live_frames()
+    }
+
     /// Toggle the workspace switcher sidebar; no-op returning `false` in plain mode.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired to keybind actions in follow-up issue")
-    )]
     pub fn toggle_switcher(&mut self) -> bool {
         self.runtime.toggle_switcher()
     }
 
     /// Toggle the workspace fuzzy overview overlay; no-op returning `false` in plain mode.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired to keybind actions in follow-up issue")
-    )]
     pub fn toggle_overview(&mut self) -> bool {
         self.runtime.toggle_overview()
     }
 
     /// Toggle the scoped history search palette; no-op returning `false` in plain mode.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired to keybind actions in follow-up issue")
-    )]
     pub fn toggle_history_palette(&mut self) -> bool {
         self.runtime.toggle_history_palette()
     }
@@ -492,5 +513,107 @@ mod tests {
             .workspace()
             .expect("active workspace")
             .is_overview_open());
+    }
+
+    #[test]
+    fn ctrl_shift_overlay_keybinds_toggle_overlays_when_active_and_are_noop_in_plain() {
+        let ctrl_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
+
+        let mut plain = OurioFrontendHost::new(EffectiveStackMode::Plain);
+        assert!(!plain.handle_key(
+            ElementState::Pressed,
+            &Key::Character("B".into()),
+            ctrl_shift,
+        ));
+        assert!(!plain.handle_key(
+            ElementState::Pressed,
+            &Key::Character("O".into()),
+            ctrl_shift,
+        ));
+        assert!(!plain.handle_key(
+            ElementState::Pressed,
+            &Key::Character("H".into()),
+            ctrl_shift,
+        ));
+
+        let mut active = OurioFrontendHost::new(EffectiveStackMode::FullStack);
+        // Ctrl+Shift+B toggles sidebar
+        assert!(active.handle_key(
+            ElementState::Pressed,
+            &Key::Character("B".into()),
+            ctrl_shift,
+        ));
+        assert_eq!(
+            active
+                .runtime()
+                .workspace()
+                .expect("active workspace")
+                .sidebar_mode(),
+            ourio_host::SidebarMode::Expanded
+        );
+
+        // Ctrl+Shift+O opens workspace overview, pressing Ctrl+Shift+O again closes it
+        assert!(active.handle_key(
+            ElementState::Pressed,
+            &Key::Character("O".into()),
+            ctrl_shift,
+        ));
+        assert!(active
+            .runtime()
+            .workspace()
+            .expect("active workspace")
+            .is_overview_open());
+        assert!(active.handle_key(
+            ElementState::Pressed,
+            &Key::Character("O".into()),
+            ctrl_shift,
+        ));
+        assert!(!active
+            .runtime()
+            .workspace()
+            .expect("active workspace")
+            .is_overview_open());
+
+        // Ctrl+Shift+O then Ctrl+Shift+H switches directly to history palette without Escape
+        assert!(active.handle_key(
+            ElementState::Pressed,
+            &Key::Character("O".into()),
+            ctrl_shift,
+        ));
+        assert!(active
+            .runtime()
+            .workspace()
+            .expect("active workspace")
+            .is_overview_open());
+        assert!(active.handle_key(
+            ElementState::Pressed,
+            &Key::Character("H".into()),
+            ctrl_shift,
+        ));
+        assert!(!active
+            .runtime()
+            .workspace()
+            .expect("active workspace")
+            .is_overview_open());
+        assert!(active
+            .runtime()
+            .workspace()
+            .expect("active workspace")
+            .is_history_palette_open());
+
+        // Ctrl+Shift+B toggles sidebar even while an overlay is open
+        assert!(active.handle_key(
+            ElementState::Pressed,
+            &Key::Character("B".into()),
+            ctrl_shift,
+        ));
+        assert_eq!(
+            active
+                .runtime()
+                .workspace()
+                .expect("active workspace")
+                .sidebar_mode(),
+            ourio_host::SidebarMode::Compact
+        );
     }
 }

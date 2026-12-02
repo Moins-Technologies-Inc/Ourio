@@ -38,6 +38,7 @@ pub mod surface;
 
 pub use client::{
     CONTRACT_VERSION, ClientConfig, MAX_UNIX_SUN_PATH_BYTES, RenderFrameClient,
+    RenderFrameWriter,
 };
 pub use error::{DecodeError, FallbackReason, IpcError, ProtoError, RenderFrameError};
 pub use frame::{

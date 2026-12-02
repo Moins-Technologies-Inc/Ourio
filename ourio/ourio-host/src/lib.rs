@@ -23,6 +23,7 @@
 pub mod draw_list;
 pub mod renderframe_bridge;
 pub mod services_host;
+pub mod transport;
 pub mod workspace_host;
 
 use thiserror::Error;
@@ -40,6 +41,7 @@ pub use ourio_switcher::{OverviewKey, SidebarMode};
 pub use ourio_viewport_policy::WindowVisibility;
 pub use renderframe_bridge::{RenderFrameHostBridge, RoutedKeyInput, RoutedMouseInput};
 pub use services_host::{HostRuntimeMode, NoopSniTransport, OurioHostRuntime};
+pub use transport::RenderFrameTransportHandle;
 pub use workspace_host::WorkspaceHostController;
 
 /// Typed errors returned by `ourio-host` operations.
@@ -48,6 +50,9 @@ pub enum HostError {
     /// Failed to decode or apply a `RenderFrame` payload.
     #[error("renderframe decode error: {0}")]
     RenderFrameDecode(#[from] ourio_renderframe::error::DecodeError),
+    /// Failed to connect or communicate over the live `RenderFrame` IPC socket.
+    #[error("renderframe ipc error: {0}")]
+    RenderFrameIpc(#[from] ourio_renderframe::error::IpcError),
     /// Viewport policy transition failed.
     #[error("viewport policy error: {0}")]
     ViewportPolicy(#[from] ourio_viewport_policy::ViewportPolicyError),

@@ -498,7 +498,20 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
         let window_id = event.window_id;
         match event.payload {
             RioEventType::Rio(RioEvent::Render) => {
+                #[cfg(target_os = "linux")]
+                let ourio_needs_dirty = if self.ourio_host.is_active() {
+                    let had_overlay = self.ourio_host.runtime().has_visual_overlay();
+                    let drained = self.ourio_host.drain_live_frames();
+                    drained > 0
+                        || had_overlay != self.ourio_host.runtime().has_visual_overlay()
+                } else {
+                    false
+                };
                 if let Some(route) = self.router.routes.get_mut(&window_id) {
+                    #[cfg(target_os = "linux")]
+                    if ourio_needs_dirty {
+                        route.window.screen.mark_dirty();
+                    }
                     // Skip rendering for unfocused windows if configured
                     if self.config.renderer.disable_unfocused_render
                         && !route.window.is_focused
@@ -2233,15 +2246,6 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                 event: key_event,
                 ..
             } => {
-                #[cfg(target_os = "linux")]
-                if self
-                    .ourio_host
-                    .on_keyboard_input(&key_event, route.window.screen.modifiers.state())
-                {
-                    route.window.screen.mark_dirty();
-                    route.request_redraw();
-                    return;
-                }
                 if route.has_key_wait(&key_event, &mut self.router.clipboard) {
                     if route.path != RoutePath::Terminal
                         && key_event.state == ElementState::Released
@@ -2252,6 +2256,15 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                             route.window.screen.ctx().current_route(),
                         ));
                     }
+                    return;
+                }
+                #[cfg(target_os = "linux")]
+                if self
+                    .ourio_host
+                    .on_keyboard_input(&key_event, route.window.screen.modifiers.state())
+                {
+                    route.window.screen.mark_dirty();
+                    route.request_redraw();
                     return;
                 }
 
@@ -2298,12 +2311,28 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                         if route.modal_owns_input() {
                             return;
                         }
+                        #[cfg(target_os = "linux")]
+                        if self.ourio_host.runtime().is_overview_open()
+                            || self.ourio_host.runtime().is_history_palette_open()
+                        {
+                            return;
+                        }
                         // Don't use bracketed paste for single char input.
                         let bracketed = text.chars().count() > 1;
                         route.window.screen.paste(text, bracketed);
                     }
                     Ime::Preedit(text, cursor_offset) => {
-                        let preedit = if text.is_empty() || route.modal_owns_input() {
+                        #[cfg(target_os = "linux")]
+                        let ourio_modal_open =
+                            self.ourio_host.runtime().is_overview_open()
+                                || self.ourio_host.runtime().is_history_palette_open();
+                        #[cfg(not(target_os = "linux"))]
+                        let ourio_modal_open = false;
+
+                        let preedit = if text.is_empty()
+                            || route.modal_owns_input()
+                            || ourio_modal_open
+                        {
                             None
                         } else {
                             // The platform's `None` means the IME asked
@@ -2374,6 +2403,12 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                         .screen
                         .reconcile_scale(&route.window.winit_window)
                 {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let dim = route.window.screen.ctx().current().dimension;
+                        self.ourio_host
+                            .on_resize(dim.columns as u16, dim.lines as u16);
+                    }
                     route.window.update_vblank_interval();
                     route.request_redraw();
                 } else if focus_changed {
@@ -2401,6 +2436,12 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                         .screen
                         .reconcile_scale(&route.window.winit_window)
                     {
+                        #[cfg(target_os = "linux")]
+                        {
+                            let dim = route.window.screen.ctx().current().dimension;
+                            self.ourio_host
+                                .on_resize(dim.columns as u16, dim.lines as u16);
+                        }
                         route.window.update_vblank_interval();
                     }
                     // An idle terminal produces no PTY traffic to trigger the
@@ -2459,6 +2500,12 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                     .window
                     .screen
                     .set_scale(scale, route.window.winit_window.inner_size());
+                #[cfg(target_os = "linux")]
+                {
+                    let dim = route.window.screen.ctx().current().dimension;
+                    self.ourio_host
+                        .on_resize(dim.columns as u16, dim.lines as u16);
+                }
                 route.window.update_vblank_interval();
                 route.request_redraw();
             }
@@ -2472,20 +2519,29 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                     }
                     RoutePath::Terminal => {
                         #[cfg(target_os = "linux")]
-                        if self.ourio_host.is_active()
-                            && self.ourio_host.runtime().has_visual_overlay()
-                        {
-                            route.window.screen.mark_dirty();
-                            let ws = route.window.screen.sugarloaf.window_size();
-                            let scale = route.window.screen.sugarloaf.scale_factor();
-                            let dim = route.window.screen.ctx().current().dimension;
-                            crate::renderer::Renderer::paint_ourio_overlay(
-                                &mut route.window.screen.sugarloaf,
-                                &self.ourio_host,
-                                (ws.width, ws.height),
-                                scale,
-                                dim,
-                            );
+                        if self.ourio_host.is_active() {
+                            let had_overlay =
+                                self.ourio_host.runtime().has_visual_overlay();
+                            let drained = self.ourio_host.drain_live_frames();
+                            let has_overlay =
+                                self.ourio_host.runtime().has_visual_overlay();
+                            if drained > 0 || has_overlay || had_overlay != has_overlay {
+                                route.window.screen.mark_dirty();
+                                if has_overlay {
+                                    let ws = route.window.screen.sugarloaf.window_size();
+                                    let scale =
+                                        route.window.screen.sugarloaf.scale_factor();
+                                    let dim =
+                                        route.window.screen.ctx().current().dimension;
+                                    crate::renderer::Renderer::paint_ourio_overlay(
+                                        &mut route.window.screen.sugarloaf,
+                                        &self.ourio_host,
+                                        (ws.width, ws.height),
+                                        scale,
+                                        dim,
+                                    );
+                                }
+                            }
                         }
                         if let Some(window_update) = route.window.screen.render() {
                             use crate::context::renderable::{

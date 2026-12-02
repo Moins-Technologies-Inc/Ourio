@@ -10,6 +10,7 @@
 //! assert!(path.ends_with("contract_version_1/abc123"));
 //! ```
 
+use std::net::Shutdown;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -200,5 +201,87 @@ impl RenderFrameClient {
     /// Current allocated capacity of the reusable receive buffer.
     pub fn rx_buffer_capacity(&self) -> usize {
         self.rx_buf.capacity()
+    }
+
+    /// Clone the underlying Unix socket into a [`RenderFrameWriter`] for
+    /// zero-timeout concurrent outgoing messages and clean reader shutdown.
+    ///
+    /// # Single-Writer Invariant
+    ///
+    /// Unix stream writes from duplicated descriptors are not framed-atomic across
+    /// threads. Once `try_clone_writer` is called, callers **must** serialize all
+    /// subsequent outgoing messages exclusively through the returned
+    /// [`RenderFrameWriter`] (e.g. behind a `Mutex`) and must not concurrently call
+    /// `send_*` or `detach` on the original [`RenderFrameClient`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError::Io`] if duplicating the Unix socket descriptor fails.
+    pub fn try_clone_writer(&self) -> Result<RenderFrameWriter, IpcError> {
+        Ok(RenderFrameWriter {
+            stream: self.stream.try_clone()?,
+            max_ipc_frame_bytes: self.max_ipc_frame_bytes,
+            tx_buf: Vec::with_capacity(256),
+        })
+    }
+}
+
+/// Cloned writer and shutdown handle sharing the underlying Unix socket of a
+/// [`RenderFrameClient`].
+#[derive(Debug)]
+pub struct RenderFrameWriter {
+    stream: UnixStream,
+    max_ipc_frame_bytes: usize,
+    tx_buf: Vec<u8>,
+}
+
+impl RenderFrameWriter {
+    /// Encode and send a single [`ClientToServerMsg`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if framing or writing to the socket fails.
+    pub fn send_message(&mut self, msg: &ClientToServerMsg) -> Result<(), IpcError> {
+        self.tx_buf.clear();
+        encode_client_to_server(msg, &mut self.tx_buf);
+        write_framed_message(&mut self.stream, &self.tx_buf, self.max_ipc_frame_bytes)?;
+        Ok(())
+    }
+
+    /// Send `RenderFrameAck { seq }` to advance server flow-control pacing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if writing the acknowledgment fails.
+    pub fn send_ack(&mut self, seq: u64) -> Result<(), IpcError> {
+        self.send_message(&ClientToServerMsg::RenderFrameAck { seq })
+    }
+
+    /// Send `TerminalResize` with new `(cols, rows)` viewport dimensions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if writing the resize message fails.
+    pub fn send_resize(&mut self, new_size: Size) -> Result<(), IpcError> {
+        self.send_message(&ClientToServerMsg::TerminalResize {
+            new_size: Some(new_size),
+        })
+    }
+
+    /// Send `ClientExited` (best-effort with a 50 ms write timeout so `Drop`
+    /// never blocks on a stalled peer) and shut down both halves of the socket
+    /// so any blocked reader exits immediately without polling or timeouts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IpcError`] if sending `ClientExited` fails; the socket is still
+    /// shut down regardless.
+    pub fn detach_and_shutdown(&mut self) -> Result<(), IpcError> {
+        let _ = self
+            .stream
+            .set_write_timeout(Some(Duration::from_millis(50)));
+        let send_res = self.send_message(&ClientToServerMsg::ClientExited);
+        let _ = self.stream.shutdown(Shutdown::Both);
+        send_res
     }
 }

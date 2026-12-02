@@ -141,6 +141,13 @@ fn renderframe_bridge_routes_resize_visibility_and_input_with_side_channel_fallb
 
     bridge.fallback_to_side_channel("legacy server");
     assert_eq!(bridge.integration_mode(), IntegrationMode::SideChannel);
+
+    // S5: post-fallback SideChannel must remain sticky across subsequent apply_frame,
+    // and route_key / route_mouse must return None.
+    let _ = bridge.apply_frame(&frame)?;
+    assert_eq!(bridge.integration_mode(), IntegrationMode::SideChannel);
+    assert!(bridge.route_key(&key).is_none());
+    assert!(bridge.route_mouse(&mouse).is_none());
     Ok(())
 }
 
@@ -173,6 +180,7 @@ fn workspace_host_toggles_sidebar_overview_and_history_palette() -> TestResult {
     assert!(!ws.is_overview_open());
     assert!(ws.toggle_overview());
     assert!(!ws.overview_items().is_empty());
+    assert_eq!(ws.overview_selected_index(), Some(0));
     let _ = ws.handle_overview_key(OverviewKey::Cancel);
     assert!(!ws.is_overview_open());
 
