@@ -16,6 +16,36 @@ members = [
     "librio-wasm",
     "libsugarloaf",
     "ourio/ourio-stack",
+    "ourio/ourio-host",
+]
+exclude = [
+    "ourio/ourio-a11y-keymap",
+    "ourio/ourio-atuin",
+    "ourio/ourio-automation",
+    "ourio/ourio-hermes",
+    "ourio/ourio-history-search",
+    "ourio/ourio-layout-editor",
+    "ourio/ourio-links",
+    "ourio/ourio-mcp",
+    "ourio/ourio-osc-parity",
+    "ourio/ourio-plugin-bridge",
+    "ourio/ourio-plugin-ui",
+    "ourio/ourio-protocol",
+    "ourio/ourio-renderframe",
+    "ourio/ourio-renderframe-input",
+    "ourio/ourio-renderframe-parity",
+    "ourio/ourio-runner",
+    "ourio/ourio-secrets-bridge",
+    "ourio/ourio-session-map",
+    "ourio/ourio-session-tools",
+    "ourio/ourio-settings-adapter",
+    "ourio/ourio-switcher",
+    "ourio/ourio-theme-sync",
+    "ourio/ourio-tray",
+    "ourio/ourio-viewport-policy",
+    "ourio/ourio-widgets",
+    "ourio/ourio-workspace",
+    "ourio/ourio-zellij-bridge",
 ]
 resolver = "2"
 
@@ -44,6 +74,7 @@ rio-vt = { path = "rio-vt", version = "0.6.0" }
 rio-grid = { path = "rio-grid", version = "0.6.0" }
 rio-unicode = { path = "rio-unicode", version = "0.6.0" }
 ourio-stack = { path = "ourio/ourio-stack" }
+ourio-host = { path = "ourio/ourio-host" }
 
 raw-window-handle = { version = "0.6.2", features = ["std"] }
 parking_lot = { version = "0.12.5", features = [

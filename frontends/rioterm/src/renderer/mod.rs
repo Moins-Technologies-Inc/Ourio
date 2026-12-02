@@ -912,6 +912,23 @@ impl Renderer {
         (window_update, any_panel_dirty)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn paint_ourio_overlay(
+        sugarloaf: &mut Sugarloaf,
+        host: &crate::ourio::OurioFrontendHost,
+        window_size: (f32, f32),
+        scale_factor: f32,
+        dim: crate::layout::ContextDimension,
+    ) {
+        crate::ourio::render::paint_ourio_overlay(
+            sugarloaf,
+            host,
+            window_size,
+            scale_factor,
+            dim,
+        );
+    }
+
     /// Check if the renderer needs continuous redraw (for animations)
     #[inline]
     pub fn needs_redraw(&mut self) -> bool {

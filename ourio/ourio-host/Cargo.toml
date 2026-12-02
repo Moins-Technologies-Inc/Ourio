@@ -1,0 +1,46 @@
+[package]
+name = "ourio-host"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Unified MIT runtime host facade composing Ourio crates for Linux rioterm frontend integration"
+
+[dependencies]
+ourio-a11y-keymap = { path = "../ourio-a11y-keymap" }
+ourio-hermes = { path = "../ourio-hermes" }
+ourio-history-search = { path = "../ourio-history-search" }
+ourio-links = { path = "../ourio-links" }
+ourio-osc-parity = { path = "../ourio-osc-parity" }
+ourio-renderframe = { path = "../ourio-renderframe" }
+ourio-renderframe-input = { path = "../ourio-renderframe-input" }
+ourio-renderframe-parity = { path = "../ourio-renderframe-parity" }
+ourio-runner = { path = "../ourio-runner" }
+ourio-settings-adapter = { path = "../ourio-settings-adapter" }
+ourio-stack = { path = "../ourio-stack" }
+ourio-switcher = { path = "../ourio-switcher" }
+ourio-theme-sync = { path = "../ourio-theme-sync" }
+ourio-tray = { path = "../ourio-tray" }
+ourio-viewport-policy = { path = "../ourio-viewport-policy" }
+ourio-widgets = { path = "../ourio-widgets" }
+ourio-workspace = { path = "../ourio-workspace" }
+ourio-zellij-bridge = { path = "../ourio-zellij-bridge" }
+thiserror = "2.0.21"
+tracing = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+
+[lints.cargo]
+unused_dependencies = "deny"

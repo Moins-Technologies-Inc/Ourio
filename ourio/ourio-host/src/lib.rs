@@ -1,0 +1,57 @@
+//! Unified MIT host facade composing Ourio runtime crates for Linux `rioterm`.
+//!
+//! Provides:
+//! - [`renderframe_bridge::RenderFrameHostBridge`] translating decoded Zellij
+//!   `RenderFrame` surfaces, input routing, parity stores, OSC state, and
+//!   viewport parking policies into renderer-agnostic [`SugarloafDrawList`].
+//! - [`workspace_host::WorkspaceHostController`] coordinating sidebar/overview
+//!   switching, scoped history search palette state, and Hermes resurrection
+//!   hygiene policy.
+//! - [`services_host::OurioHostRuntime`] uniting all Linux host subsystems with
+//!   strict `--plain` / fallback inertness and zero-wakeup event-driven design.
+//!
+//! # Examples
+//!
+//! ```
+//! use ourio_host::{HostRuntimeMode, OurioHostRuntime};
+//! use ourio_stack::EffectiveStackMode;
+//!
+//! let runtime = OurioHostRuntime::from_stack_mode(EffectiveStackMode::FullStack);
+//! assert_eq!(runtime.mode(), HostRuntimeMode::Active);
+//! ```
+
+pub mod draw_list;
+pub mod renderframe_bridge;
+pub mod services_host;
+pub mod workspace_host;
+
+use thiserror::Error;
+
+pub use draw_list::{
+    DrawCursor, DrawGraphicsPlacement, DrawRect, DrawTextRun, SugarloafDrawList,
+};
+pub use ourio_renderframe_input::{
+    KeyEvent, KeyModifiers, LogicalKey, MouseButton, MouseEventKind, MouseInputEvent,
+};
+pub use ourio_renderframe_parity::{
+    NormalizedSelection, SearchMatch, SearchOptions, SelectionMode,
+};
+pub use ourio_switcher::{OverviewKey, SidebarMode};
+pub use ourio_viewport_policy::WindowVisibility;
+pub use renderframe_bridge::{RenderFrameHostBridge, RoutedKeyInput, RoutedMouseInput};
+pub use services_host::{HostRuntimeMode, NoopSniTransport, OurioHostRuntime};
+pub use workspace_host::WorkspaceHostController;
+
+/// Typed errors returned by `ourio-host` operations.
+#[derive(Debug, Error)]
+pub enum HostError {
+    /// Failed to decode or apply a `RenderFrame` payload.
+    #[error("renderframe decode error: {0}")]
+    RenderFrameDecode(#[from] ourio_renderframe::error::DecodeError),
+    /// Viewport policy transition failed.
+    #[error("viewport policy error: {0}")]
+    ViewportPolicy(#[from] ourio_viewport_policy::ViewportPolicyError),
+    /// Deep link validation failed.
+    #[error("deep link error: {0}")]
+    DeepLink(#[from] ourio_links::DeepLinkError),
+}

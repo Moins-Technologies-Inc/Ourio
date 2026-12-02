@@ -48,6 +48,8 @@ pub struct Application<'a> {
     /// when it hides so focus returns where the user was.
     #[cfg(target_os = "macos")]
     quake_previous_app: Option<i32>,
+    #[cfg(target_os = "linux")]
+    ourio_host: crate::ourio::OurioFrontendHost,
 }
 
 /// A command's running time for a notification: rounded to the
@@ -91,6 +93,7 @@ impl Application<'_> {
         event_loop: &EventLoop<EventPayload>,
         app_id: Option<String>,
         overrides: crate::cli::Overrides,
+        #[cfg(target_os = "linux")] ourio_host: crate::ourio::OurioFrontendHost,
     ) -> Application<'app> {
         // SAFETY: Since this takes a pointer to the winit event loop, it MUST be dropped first,
         // which is done in `exiting`.
@@ -127,6 +130,8 @@ impl Application<'_> {
             global_hotkey: None,
             #[cfg(target_os = "macos")]
             quake_previous_app: None,
+            #[cfg(target_os = "linux")]
+            ourio_host,
         }
     }
 
@@ -1515,6 +1520,19 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                     return;
                 }
 
+                #[cfg(target_os = "linux")]
+                if self.ourio_host.is_active() {
+                    let (col, row) =
+                        crate::ourio::pos_to_cell(route.window.screen.mouse_position(0));
+                    self.ourio_host.on_mouse_input(
+                        state,
+                        button,
+                        col,
+                        row,
+                        route.window.screen.modifiers.state(),
+                    );
+                }
+
                 if self.config.hide_cursor_when_typing {
                     route.window.winit_window.set_cursor_visible(true);
                 }
@@ -2215,6 +2233,15 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                 event: key_event,
                 ..
             } => {
+                #[cfg(target_os = "linux")]
+                if self
+                    .ourio_host
+                    .on_keyboard_input(&key_event, route.window.screen.modifiers.state())
+                {
+                    route.window.screen.mark_dirty();
+                    route.request_redraw();
+                    return;
+                }
                 if route.has_key_wait(&key_event, &mut self.router.clipboard) {
                     if route.path != RoutePath::Terminal
                         && key_event.state == ElementState::Released
@@ -2354,11 +2381,15 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                 }
 
                 route.window.screen.on_focus_change(focused);
+                #[cfg(target_os = "linux")]
+                self.ourio_host.on_focused(focused);
             }
 
             WindowEvent::Occluded(occluded) => {
                 let was_occluded = route.window.is_occluded;
                 route.window.is_occluded = occluded;
+                #[cfg(target_os = "linux")]
+                self.ourio_host.on_occluded(occluded);
 
                 // If window was occluded and is now visible, mark for one-time render
                 if was_occluded && !occluded {
@@ -2407,6 +2438,12 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                 }
 
                 route.window.screen.resize(new_size);
+                #[cfg(target_os = "linux")]
+                {
+                    let dim = route.window.screen.ctx().current().dimension;
+                    self.ourio_host
+                        .on_resize(dim.columns as u16, dim.lines as u16);
+                }
                 if self.title_tracks_size {
                     route.window.screen.refresh_titles();
                 }
@@ -2434,6 +2471,22 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                         route.window.screen.render_welcome();
                     }
                     RoutePath::Terminal => {
+                        #[cfg(target_os = "linux")]
+                        if self.ourio_host.is_active()
+                            && self.ourio_host.runtime().has_visual_overlay()
+                        {
+                            route.window.screen.mark_dirty();
+                            let ws = route.window.screen.sugarloaf.window_size();
+                            let scale = route.window.screen.sugarloaf.scale_factor();
+                            let dim = route.window.screen.ctx().current().dimension;
+                            crate::renderer::Renderer::paint_ourio_overlay(
+                                &mut route.window.screen.sugarloaf,
+                                &self.ourio_host,
+                                (ws.width, ws.height),
+                                scale,
+                                dim,
+                            );
+                        }
                         if let Some(window_update) = route.window.screen.render() {
                             use crate::context::renderable::{
                                 BackgroundState, WindowUpdate,
