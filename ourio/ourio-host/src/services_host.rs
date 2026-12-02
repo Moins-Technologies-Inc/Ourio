@@ -1,9 +1,12 @@
 //! Unified Linux host runtime composing Ourio stack mode, RenderFrame bridge,
 //! workspace/switcher/history controllers, and auxiliary Linux services.
 
+use std::sync::Arc;
+
 use ourio_a11y_keymap::a11y::A11yTreeBuilder;
 use ourio_links::{DeepLink, DeepLinkError, DeepLinkPolicy, parse_deep_link};
-use ourio_renderframe::frame::DecodedFrame;
+use ourio_renderframe::client::ClientConfig;
+use ourio_renderframe::frame::{DecodedFrame, decode_frame};
 use ourio_renderframe::resize::IntegrationMode;
 use ourio_renderframe_input::{KeyEvent, MouseInputEvent};
 use ourio_runner::{
@@ -25,6 +28,7 @@ use crate::HostError;
 use crate::renderframe_bridge::{
     RenderFrameHostBridge, RoutedKeyInput, RoutedMouseInput, SugarloafDrawList,
 };
+use crate::transport::RenderFrameTransportHandle;
 use crate::workspace_host::WorkspaceHostController;
 
 /// High-level runtime mode of [`OurioHostRuntime`].
@@ -60,6 +64,7 @@ impl SniTransport for NoopSniTransport {
 
 struct ActiveHostState {
     renderframe: RenderFrameHostBridge,
+    transport: Option<RenderFrameTransportHandle>,
     workspace: WorkspaceHostController,
     zellij_bridge: BridgeState,
     zellij_recovery: Option<BridgeRecoveryController>,
@@ -72,6 +77,26 @@ struct ActiveHostState {
     runner: OuroSearchProvider,
     widgets_config: WidgetsConfig,
     deep_link_policy: DeepLinkPolicy,
+}
+
+impl ActiveHostState {
+    fn flush_pending_resize(&mut self) {
+        if let Some(transport) = self.transport.as_ref()
+            && let Some(pending) = self.renderframe.take_pending_resize()
+            && let Err(err) = transport.send_resize(pending.size)
+        {
+            tracing::warn!(
+                %err,
+                "failed to send live RenderFrame resize; falling back to SideChannel"
+            );
+            let _ = self
+                .renderframe
+                .fallback_to_side_channel(&format!("live resize send failed: {err}"));
+            if let Some(mut handle) = self.transport.take() {
+                handle.disconnect();
+            }
+        }
+    }
 }
 
 enum HostState {
@@ -118,6 +143,7 @@ impl OurioHostRuntime {
             let quake = QuakeController::new(QuakeConfig::default()).ok();
             HostState::Active(Box::new(ActiveHostState {
                 renderframe: RenderFrameHostBridge::new(80, 24),
+                transport: None,
                 workspace: WorkspaceHostController::new(),
                 zellij_bridge: BridgeState::new(),
                 zellij_recovery,
@@ -224,10 +250,109 @@ impl OurioHostRuntime {
         Ok(())
     }
 
+    /// Connect a live event-driven `RenderFrame` Unix socket transport.
+    ///
+    /// Strict no-op returning `Ok(())` in `--plain` or `PlainFallback` mode
+    /// (zero threads spawned).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HostError::RenderFrameIpc`] if connecting to the session socket
+    /// or spawning the reader thread fails.
+    pub fn connect_live_renderframe(
+        &mut self,
+        config: ClientConfig,
+        wake_fn: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), HostError> {
+        let Some(active) = self.active_mut() else {
+            return Ok(());
+        };
+        if let Some(mut existing) = active.transport.take() {
+            existing.disconnect();
+        }
+        let handle = RenderFrameTransportHandle::connect(&config, wake_fn)?;
+        active.transport = Some(handle);
+        Ok(())
+    }
+
+    /// Drain queued raw `RenderFrame` payloads from the live socket transport,
+    /// decode and apply them to [`RenderFrameHostBridge`], and fall back to
+    /// [`IntegrationMode::SideChannel`] on any transport or protocol error.
+    ///
+    /// Returns the number of frames applied. Always returns `0` in plain mode
+    /// or when disconnected.
+    pub fn drain_live_frames(&mut self) -> usize {
+        let Some(active) = self.active_mut() else {
+            return 0;
+        };
+        let Some(transport) = active.transport.as_ref() else {
+            return 0;
+        };
+
+        let frames = transport.drain_frames();
+        let transport_error = transport.take_error();
+        let still_running = transport.is_running();
+
+        let mut applied = 0usize;
+        let mut protocol_error: Option<String> = None;
+
+        for raw in frames {
+            match decode_frame(&raw) {
+                Ok(decoded) => match active.renderframe.apply_frame(&decoded) {
+                    Ok(_) => applied = applied.saturating_add(1),
+                    Err(err) => {
+                        protocol_error = Some(format!("apply live frame failed: {err}"));
+                        break;
+                    }
+                },
+                Err(err) => {
+                    protocol_error = Some(format!("decode live frame failed: {err}"));
+                    break;
+                }
+            }
+        }
+
+        if let Some(detail) = protocol_error.or(transport_error) {
+            tracing::warn!(%detail, "live RenderFrame transport error; falling back to SideChannel");
+            let _ = active.renderframe.fallback_to_side_channel(&detail);
+            if let Some(mut handle) = active.transport.take() {
+                handle.disconnect();
+            }
+        } else if !still_running {
+            if let Some(mut handle) = active.transport.take() {
+                handle.disconnect();
+            }
+        } else {
+            active.flush_pending_resize();
+        }
+
+        applied
+    }
+
+    /// Cleanly shut down the live `RenderFrame` socket transport and join its
+    /// reader thread. Strict no-op in plain mode or when already disconnected.
+    pub fn disconnect_live_renderframe(&mut self) {
+        let Some(active) = self.active_mut() else {
+            return;
+        };
+        if let Some(mut handle) = active.transport.take() {
+            handle.disconnect();
+        }
+    }
+
+    /// Return `true` when a live `RenderFrame` socket transport is connected.
+    #[must_use]
+    pub fn is_live_transport_connected(&self) -> bool {
+        self.active()
+            .and_then(|a| a.transport.as_ref())
+            .is_some_and(RenderFrameTransportHandle::is_running)
+    }
+
     /// Notify the host of a terminal grid resize; strict no-op in plain mode.
     pub fn on_resize(&mut self, cols: u16, rows: u16) {
         if let Some(active) = self.active_mut() {
             active.renderframe.on_resize(cols, rows);
+            active.flush_pending_resize();
         }
     }
 
@@ -271,6 +396,20 @@ impl OurioHostRuntime {
             return false;
         };
         active.workspace.toggle_history_palette()
+    }
+
+    /// Return `true` when the workspace overview modal overlay is open.
+    #[must_use]
+    pub fn is_overview_open(&self) -> bool {
+        self.active()
+            .is_some_and(|a| a.workspace.is_overview_open())
+    }
+
+    /// Return `true` when the scoped history search palette modal overlay is open.
+    #[must_use]
+    pub fn is_history_palette_open(&self) -> bool {
+        self.active()
+            .is_some_and(|a| a.workspace.is_history_palette_open())
     }
 
     /// Return `true` if any Ourio visual layer (RenderFrame surface, sidebar,

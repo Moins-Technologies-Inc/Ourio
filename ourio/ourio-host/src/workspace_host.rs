@@ -121,6 +121,12 @@ impl WorkspaceHostController {
         self.overview.filtered_items()
     }
 
+    /// Return the zero-based selected index within [`Self::overview_items`], if any.
+    #[must_use]
+    pub const fn overview_selected_index(&self) -> Option<usize> {
+        self.overview.selected_index()
+    }
+
     /// Return the active fuzzy filter query in the workspace overview.
     #[must_use]
     pub fn overview_filter_query(&self) -> &str {

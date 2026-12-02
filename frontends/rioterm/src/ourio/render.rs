@@ -96,6 +96,83 @@ pub fn overview_panel_layout(logical_w: f32, logical_h: f32) -> OverlayPanelLayo
     }
 }
 
+/// Return `true` when overview row `idx` should be highlighted as the keyboard
+/// selection target (falling back to `is_active` when no selection is present).
+#[must_use]
+pub const fn is_overview_row_selected(
+    idx: usize,
+    selected_idx: Option<usize>,
+    is_active: bool,
+) -> bool {
+    match selected_idx {
+        Some(sel) => sel == idx,
+        None => is_active,
+    }
+}
+
+/// Return `true` if a text run bounding box `(run_x, run_y, run_w, run_h)`
+/// intersects any active modal backdrop rectangle `(mx, my, mw, mh)`.
+#[must_use]
+pub fn is_run_occluded_by_modals(
+    run_x: f32,
+    run_y: f32,
+    run_w: f32,
+    run_h: f32,
+    modal_rects: &[(f32, f32, f32, f32)],
+) -> bool {
+    if run_w <= 0.0 || run_h <= 0.0 {
+        return false;
+    }
+    let rx2 = run_x + run_w;
+    let ry2 = run_y + run_h;
+    modal_rects.iter().any(|&(mx, my, mw, mh)| {
+        if mw <= 0.0 || mh <= 0.0 {
+            return false;
+        }
+        let mx2 = mx + mw;
+        let my2 = my + mh;
+        run_x < mx2 && rx2 > mx && run_y < my2 && ry2 > my
+    })
+}
+
+fn history_palette_rect(logical_w: f32, logical_h: f32) -> (f32, f32, f32, f32) {
+    let panel_w = (logical_w * 0.6).clamp(320.0, 680.0);
+    let panel_h = (logical_h * 0.45).clamp(180.0, 360.0);
+    let x = ((logical_w - panel_w) * 0.5).max(8.0);
+    let y = (logical_h * 0.14).max(16.0);
+    (x, y, panel_w, panel_h)
+}
+
+fn active_modal_rects(
+    host: &OurioFrontendHost,
+    logical_w: f32,
+    logical_h: f32,
+) -> Vec<(f32, f32, f32, f32)> {
+    let mut rects = Vec::new();
+    let Some(ws) = host.runtime().workspace() else {
+        return rects;
+    };
+    match ws.sidebar_mode() {
+        SidebarMode::Hidden => {}
+        SidebarMode::Compact => rects.push((0.0, 0.0, 52.0, logical_h)),
+        SidebarMode::Expanded => rects.push((0.0, 0.0, 220.0, logical_h)),
+    }
+    if ws.is_overview_open() {
+        let layout = overview_panel_layout(logical_w, logical_h);
+        rects.push((
+            layout.x - 1.0,
+            layout.y - 1.0,
+            layout.width + 2.0,
+            layout.height + 2.0,
+        ));
+    }
+    if ws.is_history_palette_open() {
+        let (x, y, w, h) = history_palette_rect(logical_w, logical_h);
+        rects.push((x - 1.0, y - 1.0, w + 2.0, h + 2.0));
+    }
+    rects
+}
+
 /// Paint Ourio's active `RenderFrame` surface and/or workspace/overview/history
 /// overlays onto `sugarloaf`.
 ///
@@ -120,11 +197,13 @@ pub fn paint_ourio_overlay(
     let logical_h = window_size.1 / safe_scale;
     let (cell_w, cell_h, font_size) = logical_cell_metrics(&dim, safe_scale);
 
+    let modal_rects = active_modal_rects(host, logical_w, logical_h);
+
     if let Some(draw_list) = host
         .runtime()
         .build_overlay_draw_list(cell_w, cell_h, font_size)
     {
-        paint_renderframe_draw_list(sugarloaf, &draw_list);
+        paint_renderframe_draw_list(sugarloaf, &draw_list, cell_w, cell_h, &modal_rects);
     }
 
     paint_workspace_sidebar(sugarloaf, host, logical_h);
@@ -132,7 +211,13 @@ pub fn paint_ourio_overlay(
     paint_history_palette(sugarloaf, host, logical_w, logical_h);
 }
 
-fn paint_renderframe_draw_list(sugarloaf: &mut Sugarloaf, draw_list: &SugarloafDrawList) {
+fn paint_renderframe_draw_list(
+    sugarloaf: &mut Sugarloaf,
+    draw_list: &SugarloafDrawList,
+    cell_w: f32,
+    cell_h: f32,
+    modal_rects: &[(f32, f32, f32, f32)],
+) {
     for rect in &draw_list.bg_rects {
         sugarloaf.rect(
             None,
@@ -173,6 +258,10 @@ fn paint_renderframe_draw_list(sugarloaf: &mut Sugarloaf, draw_list: &SugarloafD
     }
 
     for run in &draw_list.text_runs {
+        let run_w = (run.text.chars().count().max(1) as f32) * cell_w;
+        if is_run_occluded_by_modals(run.x, run.y, run_w, cell_h, modal_rects) {
+            continue;
+        }
         let opts = draw_opts_for_run(run);
         sugarloaf.text_mut().draw(run.x, run.y, &run.text, &opts);
     }
@@ -345,6 +434,7 @@ fn paint_workspace_overview(
         color: OVERLAY_TEXT,
         ..DrawOpts::default()
     };
+    let selected_idx = ws.overview_selected_index();
     for (idx, item) in ws
         .overview_items()
         .iter()
@@ -352,7 +442,7 @@ fn paint_workspace_overview(
         .enumerate()
     {
         let row_y = layout.y + 44.0 + (idx as f32) * 28.0;
-        if item.is_active {
+        if is_overview_row_selected(idx, selected_idx, item.is_active) {
             sugarloaf.rounded_rect(
                 None,
                 layout.x + 10.0,
@@ -384,10 +474,7 @@ fn paint_history_palette(
         return;
     }
 
-    let panel_w = (logical_w * 0.6).clamp(320.0, 680.0);
-    let panel_h = (logical_h * 0.45).clamp(180.0, 360.0);
-    let x = ((logical_w - panel_w) * 0.5).max(8.0);
-    let y = (logical_h * 0.14).max(16.0);
+    let (x, y, panel_w, panel_h) = history_palette_rect(logical_w, logical_h);
 
     sugarloaf.rounded_rect(
         None,
@@ -469,5 +556,30 @@ mod tests {
         assert_eq!(layout.height, 330.0);
         assert_eq!(layout.x, 190.0);
         assert!(layout.max_visible_rows >= 8);
+    }
+
+    #[test]
+    fn overview_selection_highlight_prefers_selected_index_over_active_flag() {
+        assert!(!is_overview_row_selected(0, Some(1), true));
+        assert!(is_overview_row_selected(1, Some(1), false));
+        assert!(is_overview_row_selected(0, None, true));
+        assert!(!is_overview_row_selected(1, None, false));
+    }
+
+    #[test]
+    fn modal_occlusion_clips_intersecting_text_runs_and_preserves_disjoint_runs() {
+        let modals = [(200.0, 100.0, 400.0, 250.0)];
+        // Inside modal
+        assert!(is_run_occluded_by_modals(220.0, 120.0, 40.0, 16.0, &modals));
+        // Partially overlapping left edge of modal
+        assert!(is_run_occluded_by_modals(180.0, 120.0, 40.0, 16.0, &modals));
+        // Touching edge only (strictly to the left) -> not occluded
+        assert!(!is_run_occluded_by_modals(
+            160.0, 120.0, 40.0, 16.0, &modals
+        ));
+        // Completely above modal
+        assert!(!is_run_occluded_by_modals(250.0, 40.0, 80.0, 16.0, &modals));
+        // Empty modal list -> never occluded
+        assert!(!is_run_occluded_by_modals(220.0, 120.0, 40.0, 16.0, &[]));
     }
 }
