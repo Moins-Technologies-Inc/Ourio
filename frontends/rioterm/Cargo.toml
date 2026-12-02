@@ -55,6 +55,7 @@ rio-window = { workspace = true }
 lru = "0.16.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ourio-host = { workspace = true }
 ourio-stack = { workspace = true }
 
 [target.'cfg(all(not(target_os = "macos"), not(target_os = "windows")))'.dependencies]

@@ -15,6 +15,8 @@ mod ime;
 mod layout;
 mod messenger;
 mod mouse;
+#[cfg(target_os = "linux")]
+mod ourio;
 #[cfg(windows)]
 mod panic;
 mod platform;
@@ -179,7 +181,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     overrides.apply(&mut config);
 
     #[cfg(target_os = "linux")]
-    apply_ourio_stack(&mut overrides, &mut config);
+    let ourio_host =
+        ourio::OurioFrontendHost::new(apply_ourio_stack(&mut overrides, &mut config));
 
     setup_environment_variables(&config);
 
@@ -194,6 +197,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &window_event_loop,
         app_id,
         overrides,
+        #[cfg(target_os = "linux")]
+        ourio_host,
     );
     let _ = application.run(window_event_loop);
 
@@ -271,7 +276,7 @@ fn stack_override_from_plan(plan: ourio_stack::LaunchPlan) -> cli::StackOverride
 fn apply_ourio_stack(
     overrides: &mut cli::Overrides,
     config: &mut rio_backend::config::Config,
-) {
+) -> ourio_stack::EffectiveStackMode {
     let env = ourio_stack::LaunchEnv::from_process();
     let ourio_dir = ourio_stack::resolve_ourio_config_dir(
         env.xdg_config_home.as_deref(),
@@ -285,10 +290,11 @@ fn apply_ourio_stack(
 
     let has_explicit_shell = overrides.has_shell() || config.shell.program.is_some();
     if plan.mode.uses_zellij() && has_explicit_shell {
-        return;
+        return ourio_stack::EffectiveStackMode::Plain;
     }
 
     let plan = materialize_or_fallback(plan, &env, ourio_stack::materialize_defaults);
+    let effective_mode = plan.mode;
 
     for key in &plan.env_remove {
         std::env::remove_var(key);
@@ -296,6 +302,7 @@ fn apply_ourio_stack(
 
     overrides.set_stack(stack_override_from_plan(plan));
     overrides.apply_stack(config);
+    effective_mode
 }
 
 #[cfg(test)]
