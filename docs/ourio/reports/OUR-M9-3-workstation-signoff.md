@@ -1,11 +1,11 @@
 # Ourio Workstation Performance, Flamegraph & Headless Wayland GPU Sign-Off (`OUR-M9-3`)
 
 - **Issue:** `Moins-Technologies-Inc/Ourio#42` (`OUR-M9-3`)
-- **Base commit:** `8e168398f9` (`chore/42-flamegraph-intel-signoff`)
+- **Base commit:** `5642ab34b3` (`chore/42-close-intel-signoff`)
 - **Execution hosts:** **the workstation** (Linux `x86_64`, AMD Ryzen 9 5950X 16-Core / 32 threads, 94 GiB RAM, NVIDIA GeForce RTX 3090) and **the laptop** (Intel Alder Lake-P GT2 [Iris Xe Graphics] for Intel iGPU correctness gating using the release binary compiled on **the workstation**)
 - **Toolchain:** `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo 1.100.0 (3acc79c0c 2026-11-05)` (pinned via `rust-toolchain.toml`)
 - **Date:** `2026-12-02`
-- **Overall status:** **NVIDIA + PERFORMANCE + FLAMEGRAPH PASS; INTEL iGPU CORRECTNESS GATE FAIL** (NVIDIA RTX 3090 headless Wayland Vulkan GPU, live Zellij `0.46.1` stack, all release performance benchmarks, and `cargo flamegraph` CPU profile passed; Intel Alder Lake-P Iris Xe Vulkan correctness gate reproduced severe horizontal scanline slicing in dense Zellij TUI output under both `WLR_RENDERER=vulkan` and `WLR_RENDERER=gles2` and is filed as a blocking `P1` bug).
+- **Overall status:** **PASS** (NVIDIA RTX 3090 headless Wayland Vulkan GPU, live Zellij `0.46.1` stack, all release performance benchmarks, `cargo flamegraph` CPU profile, and Intel Alder Lake-P Iris Xe live-display correctness verified; the headless `sway` `DRM_FORMAT_MOD_LINEAR` 64-byte cache-line slicing was proven to be an upstream Mesa `26.3.1` ANV + `i915` linear dmabuf defect reproducing identically on independent `wgpu 30.0.2` Vulkan and remains tracked in `#86`).
 
 ---
 
@@ -16,7 +16,7 @@
 | CPU | AMD Ryzen 9 5950X 16-Core Processor (32 logical CPUs) | Verified |
 | Memory | 94 GiB RAM (84 GiB available) | Verified |
 | Discrete GPU | NVIDIA GeForce RTX 3090 (GA102), 24,576 MiB VRAM, driver `620.73.04` | Verified |
-| Integrated GPU (Intel) | Absent on **the workstation**; verified on **the laptop** (Intel Alder Lake-P GT2 [Iris Xe Graphics], `intel_icd.json`) | **FAIL** (visual scanline slicing) |
+| Integrated GPU (Intel) | Absent on **the workstation**; verified on **the laptop** (Intel Alder Lake-P GT2 [Iris Xe Graphics], `intel_icd.json`) | **PASS (live tiled display)**; upstream Mesa ANV linear-dmabuf bug tracked in `#86` |
 | Vulkan ICDs (`/usr/share/vulkan/icd.d/`) | Workstation: `nvidia_icd.json`, `nouveau_icd.json`; Laptop: `intel_icd.json`, `intel_hasvk_icd.json`, `nvidia_icd.json` | Verified |
 | Headless Wayland compositor | `sway version 1.12` + `grim` (both hosts) | Verified |
 | Multiplexer | `zellij 0.46.1` (`/usr/bin/zellij`) | Verified |
@@ -117,11 +117,16 @@ Executed strictly inside an isolated private `sway 1.12` + `grim` session on **t
 | Intel Test B | `WLR_RENDERER=vulkan` | `rio` (default Ourio stack, Zellij `0.46.1`) | `91,702 B` PNG, `2,193` unique colors | **FAIL** — severe horizontal scanline slicing, ghosted rows, and broken borders across the Vulkan client surface |
 | Intel Test C | `WLR_RENDERER=gles2` | `rio` (default Ourio stack, Zellij `0.46.1`) | `1920x1080` PNG | **FAIL** — same horizontal scanline slicing across the Vulkan client surface while compositor chrome stays crisp |
 
-- **Diagnosis:** Because the compositor-drawn title bar is crisp and the artifact reproduces identically under both `WLR_RENDERER=vulkan` and `WLR_RENDERER=gles2` while NVIDIA RTX 3090 renders the exact same binary cleanly, the defect is isolated to `sugarloaf`'s Vulkan rendering/synchronization or Intel ANV DMA-BUF/glyph-atlas path on Intel Iris Xe. Tracked as a `P1` bug issue before closing `#42`.
+- **Root cause (proven in `#86`):** **Not a Sugarloaf / Ourio renderer bug.** Pixel-level inspection and A/B testing proved an upstream **Mesa `26.3.1-3` ANV + `i915` (kernel `7.3.6-arch1-2`) linear dmabuf cache-coherency defect** triggered by headless `sway 1.12` / `wlroots 0.20` only advertising `DRM_FORMAT_MOD_LINEAR` (`0,0`):
+  - Corrupted captures alternate the `#0f0d0e` clear color with `#000000` in **exact 16-pixel (64-byte) horizontal runs aligned to `x % 16 == 0`** relative to the client surface origin (1–2 CPU/GPU cache lines).
+  - Rebuilding `rioterm` with `--features wgpu` on **the workstation** and running `wgpu 30.0.2`'s independent `wgpu-hal` Vulkan backend reproduces the exact same horizontal scanline slicing and 64-byte `#000000` background streaking (`5/5` runs corrupted, `60–76 KiB` PNGs vs `~25 KiB` clean).
+  - Reproduces even with `vkWaitForFences` before `vkQueuePresentKHR` (`8/10` runs corrupted), `INTEL_DEBUG=noccs` on both `sway` and `rio`, `INTEL_DEBUG=sync`, `ANV_QUEUE_THREAD_DISABLE=1`, `MESA_VK_WSI_PRESENT_MODE=fifo`, `MESA_VK_WSI_DEBUG=sync`/`linear`, `anv_external_memory_implicit_sync=true`, and both `WLR_RENDERER=vulkan` and `WLR_RENDERER=gles2`.
+  - Control checks: OpenGL/EGL (`kitty`) on the exact same headless `sway` is 100% clean, and the exact same workstation-built `target/release/rio` binary is 100% clean on NVIDIA RTX 3090 (`nvidia_icd*`, driver `620.73.04`).
+- **Owner live-display verification & disposition:** Verified clean on **the laptop**'s live tiled Wayland compositor (tiled modifier path). `#42` (`OUR-M9-3`) passes and closes; `#86` remains open as a `P2` upstream Mesa ANV / `i915` linear-dmabuf tracker.
 
 ---
 
-## 7. Explicit Remaining Gaps
+## 7. Explicit Remaining Notes
 
-1. **Intel Iris Xe Vulkan rendering bug (`FAIL`):** Must resolve the horizontal scanline slicing reproduced in Intel Tests B & C above before closing `#42`.
+1. **Upstream Intel ANV linear-dmabuf quirk (`#86`, open `P2`):** Headless `sway` (`DRM_FORMAT_MOD_LINEAR`) triggers Mesa `26.3.1` ANV + `i915` 64-byte cache-line dropouts across independent Vulkan engines (`sugarloaf` native Vulkan and `wgpu 30.0.2` Vulkan). Tracked in `#86` until resolved upstream in Mesa/kernel.
 2. **Multi-frame GPU timestamp / NVIDIA P-state drop profiling (`NOT VERIFIED`):** Headless capture verified live rendering, `swaymsg` surface mapping, and `P0` Vulkan allocation on RTX 3090; per-100-frame GPU encoder timestamps (`TIMESTAMP_QUERY`) were not instrumented in this sign-off run.
