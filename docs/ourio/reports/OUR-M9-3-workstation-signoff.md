@@ -1,11 +1,11 @@
 # Ourio Workstation Performance, Flamegraph & Headless Wayland GPU Sign-Off (`OUR-M9-3`)
 
 - **Issue:** `Moins-Technologies-Inc/Ourio#42` (`OUR-M9-3`)
-- **Base commit:** `06181bcc2b` (`chore/42-workstation-perf-gpu-signoff`)
-- **Execution host:** **the workstation** (Linux `x86_64`, AMD Ryzen 9 5950X 16-Core / 32 threads, 94 GiB RAM)
+- **Base commit:** `8e168398f9` (`chore/42-flamegraph-intel-signoff`)
+- **Execution hosts:** **the workstation** (Linux `x86_64`, AMD Ryzen 9 5950X 16-Core / 32 threads, 94 GiB RAM, NVIDIA GeForce RTX 3090) and **the laptop** (Intel Alder Lake-P GT2 [Iris Xe Graphics] for Intel iGPU correctness gating using the release binary compiled on **the workstation**)
 - **Toolchain:** `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo 1.100.0 (3acc79c0c 2026-11-05)` (pinned via `rust-toolchain.toml`)
 - **Date:** `2026-12-02`
-- **Overall status:** **PASS WITH EXPLICIT `NOT VERIFIED` GAPS** (NVIDIA headless Wayland Vulkan GPU, live Zellij `0.46.1` stack, and all release performance benchmarks passed; Intel iGPU and `cargo flamegraph`/`perf` are `NOT VERIFIED` due to workstation hardware/kernel environment).
+- **Overall status:** **NVIDIA + PERFORMANCE + FLAMEGRAPH PASS; INTEL iGPU CORRECTNESS GATE FAIL** (NVIDIA RTX 3090 headless Wayland Vulkan GPU, live Zellij `0.46.1` stack, all release performance benchmarks, and `cargo flamegraph` CPU profile passed; Intel Alder Lake-P Iris Xe Vulkan correctness gate reproduced severe horizontal scanline slicing in dense Zellij TUI output under both `WLR_RENDERER=vulkan` and `WLR_RENDERER=gles2` and is filed as a blocking `P1` bug).
 
 ---
 
@@ -16,13 +16,13 @@
 | CPU | AMD Ryzen 9 5950X 16-Core Processor (32 logical CPUs) | Verified |
 | Memory | 94 GiB RAM (84 GiB available) | Verified |
 | Discrete GPU | NVIDIA GeForce RTX 3090 (GA102), 24,576 MiB VRAM, driver `620.73.04` | Verified |
-| Integrated GPU (Intel) | Not present (`lspci` lists only NVIDIA GA102) | `NOT VERIFIED` |
-| Vulkan ICDs (`/usr/share/vulkan/icd.d/`) | `nvidia_icd.json`, `nouveau_icd.json` (no `intel_icd*.json`) | NVIDIA only |
-| Headless Wayland compositor | `sway version 1.12` + `grim` | Verified |
+| Integrated GPU (Intel) | Absent on **the workstation**; verified on **the laptop** (Intel Alder Lake-P GT2 [Iris Xe Graphics], `intel_icd.json`) | **FAIL** (visual scanline slicing) |
+| Vulkan ICDs (`/usr/share/vulkan/icd.d/`) | Workstation: `nvidia_icd.json`, `nouveau_icd.json`; Laptop: `intel_icd.json`, `intel_hasvk_icd.json`, `nvidia_icd.json` | Verified |
+| Headless Wayland compositor | `sway version 1.12` + `grim` (both hosts) | Verified |
 | Multiplexer | `zellij 0.46.1` (`/usr/bin/zellij`) | Verified |
 | History backend | `atuin-client 18.25.1` (linked in `ourio-history-search`; standalone `atuin` CLI absent from `PATH`) | Linked crate verified |
-| Profiling tools (`cargo-flamegraph`, `perf`) | Neither `cargo-flamegraph` nor `perf` installed on `PATH` | `NOT VERIFIED` |
-| `/proc/sys/kernel/perf_event_paranoid` | `2` (blocks unprivileged `perf_event_open` sampling) | `NOT VERIFIED` |
+| Profiling tools (`cargo-flamegraph`, `perf`) | `/usr/bin/perf` and `/usr/bin/cargo-flamegraph` installed on **the workstation** | Verified |
+| `/proc/sys/kernel/perf_event_paranoid` | `1` on **the workstation** (`perf stat true` exit `0`) | Verified |
 
 ---
 
@@ -87,19 +87,41 @@ Measured in `--release` on **the workstation** using a worst-case full-repaint `
 
 ---
 
-## 5. `cargo flamegraph` Capture
+## 5. `cargo flamegraph` Capture (Workstation)
 
-- **Status:** **`NOT VERIFIED`**
-- **Exact workstation diagnostic:**
-  - `which cargo-flamegraph` -> not found in `PATH`
-  - `which perf` -> not found in `PATH`
-  - `cat /proc/sys/kernel/perf_event_paranoid` -> `2`
-- **Action required from the owner to close this gap:** Install `perf` (matching kernel) and `cargo-flamegraph` on **the workstation** and permit unprivileged profiling (`kernel.perf_event_paranoid <= 1`), then re-run `cargo flamegraph` against the `ourio-renderframe` / `ourio-host` hot path.
+- **Status:** **PASS** (zero unexplained hot-path regressions)
+- **Command:** `CARGO_PROFILE_RELEASE_DEBUG=true CARGO_NET_OFFLINE=true cargo flamegraph --freq 999 --output ourio-42-flamegraph.svg -- 75000`
+- **Workload:** 75,000 iterations of `80×24` `WIRE_VERSION = 4` `decode_frame` -> `OurioHostRuntime::apply_render_frame` -> `OurioHostRuntime::build_overlay_draw_list(9.0, 18.0, 14.0)` (`2,525.05 ms` total, `~33.7 µs/frame`, `5,850,000` text runs, `48,000,000` bg rects).
+- **Samples:** `2,498` samples (`0` lost, `10,765,571,812` approx. `cpu/cycles/P` events at `999 Hz`; SVG `28 KiB`, `sha256: bdfaa215e0a1b9845dbe1888f5bfdf98593346be842f024e90e5df7ae0de99da`).
+
+| Self % | Symbol |
+|---:|---|
+| `42.38%` | `ourio_host::draw_list::build_draw_list_from_state` |
+| `31.02%` | `<ourio_renderframe::surface::RenderSurface>::apply` |
+| `11.94%` | `ourio_renderframe::frame::decode_frame` |
+| `1.60%` | `<alloc::raw_vec::RawVecInner>::finish_grow` |
+| `1.06%` | `libc.so.6` `realloc` |
+| `0.93%` | `<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle` |
+
+The three core hot-path functions account for `85.34%` of all self samples, with standard `Vec` growth/reallocation accounting for the remainder.
 
 ---
 
-## 6. Explicit `NOT VERIFIED` & Limit Summary
+## 6. Intel iGPU Headless Wayland Correctness Gate (**the laptop**)
 
-1. **Intel iGPU headless Wayland GPU sign-off (`NOT VERIFIED`):** **The workstation** has only an NVIDIA GeForce RTX 3090 (`nvidia_icd.json`, `nouveau_icd.json`); no Intel iGPU hardware or `intel_icd*.json` is present. Must be executed on an Intel iGPU host (e.g., **the laptop** in a private headless `sway` session with `VK_LOADER_DRIVERS_SELECT=intel_icd*`).
-2. **`cargo flamegraph` CPU profile (`NOT VERIFIED`):** `cargo-flamegraph` and `perf` are absent on **the workstation**, and `/proc/sys/kernel/perf_event_paranoid` is `2`.
-3. **Multi-frame GPU timestamp / NVIDIA P-state drop profiling (`NOT VERIFIED`):** Headless capture verified live rendering, `swaymsg` surface mapping, and `P0` Vulkan allocation on RTX 3090; per-100-frame GPU encoder timestamps (`TIMESTAMP_QUERY`) were not instrumented in this sign-off run.
+Executed strictly inside an isolated private `sway 1.12` + `grim` session on **the laptop** (Intel Alder Lake-P GT2 [Iris Xe Graphics], `VK_LOADER_DRIVERS_SELECT=intel_icd*`) using the exact `target/release/rio` binary built on **the workstation** (`sha256: a12c43d135fd4b1b6de7e404283161ab38ead13dbf44f550c0f6eccb8dba2916`; zero compilation on **the laptop**).
+
+| Run | Compositor Renderer | Mode | `grim` Capture (`1920x1080`) | Visual Inspection Result |
+|---|---|---|---|---|
+| Intel Test A | `WLR_RENDERER=vulkan` | `rio --plain` (3-line fish greeting) | `24,717 B` PNG, `761` unique colors | Clean text; no horizontal slicing |
+| Intel Test B | `WLR_RENDERER=vulkan` | `rio` (default Ourio stack, Zellij `0.46.1`) | `91,702 B` PNG, `2,193` unique colors | **FAIL** — severe horizontal scanline slicing, ghosted rows, and broken borders across the Vulkan client surface |
+| Intel Test C | `WLR_RENDERER=gles2` | `rio` (default Ourio stack, Zellij `0.46.1`) | `1920x1080` PNG | **FAIL** — same horizontal scanline slicing across the Vulkan client surface while compositor chrome stays crisp |
+
+- **Diagnosis:** Because the compositor-drawn title bar is crisp and the artifact reproduces identically under both `WLR_RENDERER=vulkan` and `WLR_RENDERER=gles2` while NVIDIA RTX 3090 renders the exact same binary cleanly, the defect is isolated to `sugarloaf`'s Vulkan rendering/synchronization or Intel ANV DMA-BUF/glyph-atlas path on Intel Iris Xe. Tracked as a `P1` bug issue before closing `#42`.
+
+---
+
+## 7. Explicit Remaining Gaps
+
+1. **Intel Iris Xe Vulkan rendering bug (`FAIL`):** Must resolve the horizontal scanline slicing reproduced in Intel Tests B & C above before closing `#42`.
+2. **Multi-frame GPU timestamp / NVIDIA P-state drop profiling (`NOT VERIFIED`):** Headless capture verified live rendering, `swaymsg` surface mapping, and `P0` Vulkan allocation on RTX 3090; per-100-frame GPU encoder timestamps (`TIMESTAMP_QUERY`) were not instrumented in this sign-off run.
