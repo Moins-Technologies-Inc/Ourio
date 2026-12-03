@@ -1,0 +1,71 @@
+# Auto-close issues referenced by `Closes|Fixes|Resolves #<N>` when a PR merges
+# into `ouro/main`. GitHub only auto-closes closing keywords on the repository's
+# default branch (`main`, which mirrors upstream `raphamorim/rio` per E337).
+name: Ourio auto-close issues on ouro/main
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - ouro/main
+
+permissions: {}
+
+jobs:
+  autoclose:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_URL: ${{ github.event.pull_request.html_url }}
+      PR_BODY: ${{ github.event.pull_request.body }}
+    steps:
+      - name: Close referenced issues
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+
+          body = os.environ.get("PR_BODY") or ""
+          repo = os.environ["REPO"]
+          pr_num = os.environ["PR_NUMBER"]
+          pr_url = os.environ["PR_URL"]
+
+          pattern = re.compile(
+              r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b"
+          )
+          issue_nums = sorted({int(m.group(1)) for m in pattern.finditer(body)})
+          if not issue_nums:
+              print("No closing issue references found in PR body.")
+              raise SystemExit(0)
+
+          for num in issue_nums:
+              view = subprocess.run(
+                  ["gh", "issue", "view", str(num), "-R", repo, "--json", "state"],
+                  capture_output=True,
+                  text=True,
+              )
+              if view.returncode != 0:
+                  print(f"Skipping #{num}: {view.stderr.strip()}")
+                  continue
+              state = json.loads(view.stdout).get("state")
+              if state != "OPEN":
+                  print(f"Skipping #{num}: already {state}")
+                  continue
+              comment = f"Closed automatically on merge of PR #{pr_num} ({pr_url}) into `ouro/main`."
+              res = subprocess.run(
+                  ["gh", "issue", "close", str(num), "-R", repo, "--comment", comment],
+                  capture_output=True,
+                  text=True,
+              )
+              if res.returncode != 0:
+                  raise SystemExit(f"Failed to close #{num}: {res.stderr.strip()}")
+              print(f"Closed #{num}")
+          PY
