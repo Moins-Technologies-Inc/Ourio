@@ -44,6 +44,21 @@ pub use services_host::{HostRuntimeMode, NoopSniTransport, OurioHostRuntime};
 pub use transport::RenderFrameTransportHandle;
 pub use workspace_host::WorkspaceHostController;
 
+/// Ourio release version, taken from this crate's manifest.
+///
+/// This is the single source of the version that `ourio --version` prints and
+/// that an `ourio-v<version>` release tag names. The upstream Rio workspace
+/// version is separate and stays untouched.
+///
+/// # Examples
+///
+/// ```
+/// let parts: Vec<&str> = ourio_host::OURIO_VERSION.split('.').collect();
+/// assert_eq!(parts.len(), 3);
+/// assert!(parts.iter().all(|part| part.parse::<u32>().is_ok()));
+/// ```
+pub const OURIO_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Typed errors returned by `ourio-host` operations.
 #[derive(Debug, Error)]
 pub enum HostError {

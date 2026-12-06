@@ -7,7 +7,12 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Parser, Default, Debug)]
-#[clap(author, about, version)]
+#[clap(author, about)]
+#[cfg_attr(
+    target_os = "linux",
+    clap(name = "ourio", version = crate::ourio::version_string())
+)]
+#[cfg_attr(not(target_os = "linux"), clap(version))]
 pub struct Cli {
     /// Options which can be passed via IPC.
     #[clap(flatten)]
