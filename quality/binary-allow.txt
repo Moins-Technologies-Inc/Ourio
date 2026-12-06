@@ -1,0 +1,4 @@
+# Reviewed binary files allowed by the OuroHub commit/push gate (scripts/check.sh).
+# Format: PATH BLOB REASON
+packaging/icons/ouro-terminal.png ac6979e11c9add990fbfedc4f4094a9347447b8b Owner-accepted Ourio light application icon PNG (1024x1024 RGBA, 2026-12-06, Ourio#90)
+packaging/icons/ouro-terminal-dark.png 7010d7f0d076ac3e83bf8701f1acf0b391c281ad Owner-accepted Ourio dark application icon PNG (1024x1024 RGBA, 2026-12-06, Ourio#90)
