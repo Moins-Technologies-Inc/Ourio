@@ -17,6 +17,26 @@ use rio_window::event::{
     ElementState, KeyEvent as WinitKeyEvent, MouseButton as WinitMouseButton,
 };
 use rio_window::keyboard::{Key, ModifiersState, NamedKey};
+use std::sync::LazyLock;
+
+/// Version text built once: the Ourio release followed by the upstream Rio
+/// version this build is based on.
+static VERSION_TEXT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{} (rioterm {})",
+        ourio_host::OURIO_VERSION,
+        env!("CARGO_PKG_VERSION")
+    )
+});
+
+/// Version text printed after the program name by `ourio --version`.
+///
+/// The Ourio release version comes from the `ourio-host` manifest; the
+/// upstream Rio workspace version is reported next to it, unchanged.
+#[must_use]
+pub fn version_string() -> &'static str {
+    VERSION_TEXT.as_str()
+}
 
 /// Map winit [`ModifiersState`] to Ourio [`KeyModifiers`].
 #[must_use]
@@ -367,6 +387,21 @@ fn map_winit_key(key: &Key) -> Option<LogicalKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_output_names_ourio_release_and_upstream_rio() {
+        use clap::CommandFactory;
+
+        let rendered = crate::cli::Cli::command().render_version();
+        assert_eq!(
+            rendered,
+            format!(
+                "ourio {} (rioterm {})\n",
+                ourio_host::OURIO_VERSION,
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+    }
 
     #[test]
     fn plain_frontend_host_is_strictly_inert() {
