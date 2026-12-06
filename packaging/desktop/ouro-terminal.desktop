@@ -1,0 +1,27 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Ourio
+GenericName=Terminal
+Comment=GPU-accelerated terminal emulator with native Zellij workspaces and Atuin history
+TryExec=ourio
+Exec=ourio --app-id=ouro-terminal
+Icon=ouro-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;zellij;atuin;rio;workspace;
+StartupWMClass=ouro-terminal
+Actions=New;Plain;
+X-TerminalArgExec=-e
+X-TerminalArgAppId=--app-id=
+X-TerminalArgTitle=--title=
+X-TerminalArgDir=--working-dir=
+X-TerminalArgHold=--hold
+
+[Desktop Action New]
+Name=New Terminal
+Exec=ourio --app-id=ouro-terminal
+
+[Desktop Action Plain]
+Name=New Plain Shell
+Exec=ourio --plain --app-id=ouro-terminal
