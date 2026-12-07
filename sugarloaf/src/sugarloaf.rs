@@ -234,7 +234,11 @@ impl Sugarloaf<'_> {
         let colorspace = renderer.colorspace;
         let ctx = Context::new(window, renderer);
 
+        #[cfg(target_os = "linux")]
+        let _trace_rn = crate::startup_trace::PhaseCursor::start("renderer_new");
         let renderer = Renderer::new(&ctx, colorspace);
+        #[cfg(target_os = "linux")]
+        _trace_rn.end();
         let state = SugarState::new(layout, font_library, &font_features);
 
         let font_cache = FontCache::new();

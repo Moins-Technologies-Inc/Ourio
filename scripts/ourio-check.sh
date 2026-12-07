@@ -57,6 +57,7 @@ cd "$REPO_ROOT"
 echo "==> [1/2] Ourio fork hygiene & public-tier boundary gate"
 PYTHONDONTWRITEBYTECODE=1 "$PY" .github/ouro/check_hygiene.py --repo-root "$REPO_ROOT" --skip-sync-tests
 PYTHONDONTWRITEBYTECODE=1 "$PY" -m unittest discover -s .github/ouro -v
+if compgen -G "$REPO_ROOT/scripts/test_*.py" >/dev/null; then PYTHONDONTWRITEBYTECODE=1 "$PY" -m unittest discover -s scripts -p 'test_*.py' -v; fi
 
 if [ "$RUN_CARGO" -eq 0 ]; then
   echo "==> Offline hygiene gate PASSED (pass --workstation on the build host for cargo checks)"

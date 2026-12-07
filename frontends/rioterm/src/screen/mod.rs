@@ -235,6 +235,8 @@ impl Screen<'_> {
             prefer_alpha_capable_adapter: !window_should_be_opaque(config),
         };
 
+        #[cfg(target_os = "linux")]
+        let _trace_sl = crate::ourio::startup_trace::PhaseCursor::start("sugarloaf_new");
         let mut sugarloaf: Sugarloaf = match Sugarloaf::new(
             sugarloaf_window,
             sugarloaf_renderer,
@@ -247,6 +249,8 @@ impl Screen<'_> {
                 instance_with_errors.instance
             }
         };
+        #[cfg(target_os = "linux")]
+        _trace_sl.end();
 
         #[cfg(wgpu_backend)]
         sugarloaf.update_filters(config.renderer.filters.as_slice());
@@ -315,6 +319,9 @@ impl Screen<'_> {
             margin,
         );
 
+        #[cfg(target_os = "linux")]
+        let _trace_cm =
+            crate::ourio::startup_trace::PhaseCursor::start("context_manager_start");
         let context_manager = context::ContextManager::start(
             event_proxy,
             window_id.into(),
@@ -324,6 +331,8 @@ impl Screen<'_> {
             scaled_margin,
             sugarloaf_errors,
         )?;
+        #[cfg(target_os = "linux")]
+        _trace_cm.end();
 
         sugarloaf.set_window_opaque(window_should_be_opaque(config));
         sugarloaf.set_background_color(Some(renderer.dynamic_background.1));
