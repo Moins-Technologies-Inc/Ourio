@@ -92,7 +92,7 @@ Conditions: `0/20` runs over load `12.0` across all 4 terminals (`load_1m` `9.23
 | Ourio `--plain` | **333.27** | 258.39 | 111.21 | 503.12 | — | `2.56` + **`41.17`** = **44.79 ms** med (`min 37.38`, `exiting_teardown 0.00 ms`) |
 | Ourio stack (Zellij) | **567.02** | 480.05 | 61.17 | 1093.29 | +220.17 ms | `2.79` + **`42.23`** = **44.97 ms** med (`min 38.71`, `exiting_teardown 0.00 ms`) |
 
-`vk_shared_drop` (`vkDestroyDevice` + `vkDestroyInstance` + `dlclose(libvulkan)`) alone takes **41.17 ms** (min `34.86`, IQR `47.10`) in `--plain` and **42.23 ms** (min `36.08`, IQR `22.65`) in stack mode, executing synchronously when `self.router.routes.remove(&window_id)` drops the last route (`exiting_teardown` inside `Application::exiting()` is `0.00 ms`).
+`vk_shared_drop` (`device_wait_idle` + `vkDestroyDevice` + `vkDestroyInstance`; unloading the Vulkan loader runs just after this span and is not included) alone takes **41.17 ms** (min `34.86`, IQR `47.10`) in `--plain` and **42.23 ms** (min `36.08`, IQR `22.65`) in stack mode, executing synchronously when `self.router.routes.remove(&window_id)` drops the last route (`exiting_teardown` inside `Application::exiting()` is `0.00 ms`).
 
 ## 5. Candidate Gate Evaluation (H1–H3)
 
