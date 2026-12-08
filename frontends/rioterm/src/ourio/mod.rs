@@ -4,6 +4,7 @@
 //! `PlainFallback` recovery mode.
 
 pub mod render;
+pub mod startup_trace;
 
 #[cfg(test)]
 use crate::mouse::{calculate_mouse_position, Mouse};

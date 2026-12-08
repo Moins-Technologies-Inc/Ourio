@@ -97,8 +97,12 @@ impl Application<'_> {
     ) -> Application<'app> {
         // SAFETY: Since this takes a pointer to the winit event loop, it MUST be dropped first,
         // which is done in `exiting`.
+        #[cfg(target_os = "linux")]
+        let _trace_cb = crate::ourio::startup_trace::PhaseCursor::start("clipboard_new");
         let clipboard =
             unsafe { Clipboard::new(event_loop.display_handle().unwrap().as_raw()) };
+        #[cfg(target_os = "linux")]
+        _trace_cb.end();
 
         let mut router = Router::new(config.fonts.to_owned(), clipboard);
         if let Some(error) = config_error {
@@ -479,6 +483,12 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
             .or_else(|| event_loop.system_theme());
         update_colors_based_on_theme(&mut self.config, theme);
 
+        #[cfg(target_os = "linux")]
+        let _trace_init_win = if cause == StartCause::Init {
+            crate::ourio::startup_trace::PhaseCursor::start("init_create_window")
+        } else {
+            crate::ourio::startup_trace::PhaseCursor::inactive()
+        };
         self.router.create_window(
             event_loop,
             self.event_proxy.clone(),
@@ -486,6 +496,8 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
             None,
             self.app_id.as_deref(),
         );
+        #[cfg(target_os = "linux")]
+        _trace_init_win.end();
 
         if cause == StartCause::Init {
             self.setup_quake_hotkey();
@@ -2478,7 +2490,11 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                     return;
                 }
 
+                #[cfg(target_os = "linux")]
+                let _trace_resize = crate::ourio::startup_trace::span_first_resize();
                 route.window.screen.resize(new_size);
+                #[cfg(target_os = "linux")]
+                _trace_resize.end();
                 #[cfg(target_os = "linux")]
                 {
                     let dim = route.window.screen.ctx().current().dimension;
@@ -2511,6 +2527,11 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
             }
 
             WindowEvent::RedrawRequested => {
+                #[cfg(target_os = "linux")]
+                let first_render_guard = crate::ourio::startup_trace::on_before_redraw(
+                    &route.window.winit_window,
+                );
+
                 route.begin_render();
 
                 match route.path {
@@ -2597,6 +2618,12 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                     route.window.winit_window.set_cloaked(false);
                     route.window.initial_frame_rendered = true;
                 }
+
+                #[cfg(target_os = "linux")]
+                crate::ourio::startup_trace::on_after_redraw(
+                    &route.window.winit_window,
+                    first_render_guard,
+                );
 
                 // let duration = start.elapsed();
                 // println!("Time elapsed in render() is: {:?}", duration);
@@ -2708,7 +2735,12 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         // Ensure that all the windows are dropped, so the destructors for
         // Renderer and contexts ran.
+        #[cfg(target_os = "linux")]
+        let _trace_exit =
+            crate::ourio::startup_trace::PhaseCursor::start("exiting_teardown");
         self.router.routes.clear();
+        #[cfg(target_os = "linux")]
+        _trace_exit.end();
 
         // SAFETY: The clipboard must be dropped before the event loop, so
         // replace it with a safe no-op placeholder.

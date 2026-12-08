@@ -541,8 +541,12 @@ impl Router<'_> {
         fonts: rio_backend::sugarloaf::font::SugarloafFonts,
         clipboard: Clipboard,
     ) -> Router<'b> {
+        #[cfg(target_os = "linux")]
+        let _trace = crate::ourio::startup_trace::PhaseCursor::start("font_library_new");
         let (font_library, fonts_not_found) =
             rio_backend::sugarloaf::font::FontLibrary::new(fonts);
+        #[cfg(target_os = "linux")]
+        _trace.end();
 
         let mut propagated_report = None;
 
@@ -918,8 +922,12 @@ impl<'a> RouteWindow<'a> {
             startup_notify::reset_activation_token_env();
         }
 
+        #[cfg(target_os = "linux")]
+        let _trace_win = crate::ourio::startup_trace::PhaseCursor::start("create_window");
         let winit_window = event_loop.create_window(window_builder).unwrap();
         configure_window(&winit_window, config);
+        #[cfg(target_os = "linux")]
+        _trace_win.end();
 
         let properties = ScreenWindowProperties {
             size: winit_window.inner_size(),
@@ -929,9 +937,13 @@ impl<'a> RouteWindow<'a> {
             window_id: winit_window.id(),
         };
 
+        #[cfg(target_os = "linux")]
+        let _trace_screen = crate::ourio::startup_trace::PhaseCursor::start("screen_new");
         let mut screen =
             Screen::new(properties, config, event_proxy, font_library, open_url)
                 .expect("Screen not created");
+        #[cfg(target_os = "linux")]
+        _trace_screen.end();
 
         if config.window.columns.is_some() || config.window.rows.is_some() {
             let (physical_width, physical_height) = compute_window_size_from_grid(

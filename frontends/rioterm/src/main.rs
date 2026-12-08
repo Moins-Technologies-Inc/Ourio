@@ -143,6 +143,9 @@ fn setup_logs_by_filter_level(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    ourio::startup_trace::init_from_env();
+
     #[cfg(windows)]
     panic::attach_handler();
 
@@ -155,7 +158,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Load command line options.
+    #[cfg(target_os = "linux")]
+    let mut _startup_phase = ourio::startup_trace::PhaseCursor::start("cli_parse");
     let args = cli::Cli::parse();
+    #[cfg(target_os = "linux")]
+    _startup_phase.pause();
 
     let write_config_path = args.window_options.terminal_options.write_config.clone();
     if let Some(config_path) = write_config_path {
@@ -164,11 +171,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    #[cfg(target_os = "linux")]
+    _startup_phase.next("config_load");
     let (mut config, config_error) = match rio_backend::config::Config::try_load() {
         Ok(config) => (config, None),
         Err(err) => (rio_backend::config::Config::default(), Some(err)),
     };
 
+    #[cfg(target_os = "linux")]
+    _startup_phase.next("logger_setup");
     let log_to_file = args.window_options.terminal_options.enable_log_file;
     if let Err(e) = setup_logs_by_filter_level(
         &config.developer.log_level,
@@ -176,21 +187,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ) {
         eprintln!("unable to configure the logger: {e:?}");
     }
+    #[cfg(target_os = "linux")]
+    _startup_phase.pause();
 
     let mut overrides = args.window_options.terminal_options.overrides();
     overrides.apply(&mut config);
 
     #[cfg(target_os = "linux")]
+    _startup_phase.next("ourio_host_init");
+    #[cfg(target_os = "linux")]
     let ourio_host =
         ourio::OurioFrontendHost::new(apply_ourio_stack(&mut overrides, &mut config));
 
+    #[cfg(target_os = "linux")]
+    _startup_phase.next("env_setup");
     setup_environment_variables(&config);
 
+    #[cfg(target_os = "linux")]
+    _startup_phase.next("event_loop_build");
     let window_event_loop =
         rio_window::event_loop::EventLoop::<EventPayload>::with_user_event().build()?;
 
+    #[cfg(target_os = "linux")]
+    _startup_phase.pause();
     let app_id = args.window_options.terminal_options.app_id;
 
+    #[cfg(target_os = "linux")]
+    _startup_phase.next("application_new");
     let mut application = crate::application::Application::new(
         config,
         config_error,
@@ -200,6 +223,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(target_os = "linux")]
         ourio_host,
     );
+    #[cfg(target_os = "linux")]
+    _startup_phase.end();
     let _ = application.run(window_event_loop);
 
     #[cfg(windows)]

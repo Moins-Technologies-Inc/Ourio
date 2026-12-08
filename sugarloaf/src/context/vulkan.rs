@@ -66,6 +66,7 @@ unsafe impl Sync for VkShared {}
 
 impl Drop for VkShared {
     fn drop(&mut self) {
+        let _trace_vk_shared = crate::startup_trace::PhaseCursor::start("vk_shared_drop");
         unsafe {
             // Defensive: the last clone of `VkShared` should normally
             // be `VulkanContext`, which already idled in its own
@@ -215,28 +216,39 @@ impl VulkanContext {
         // `Context::new` and the backend selection happened upstream, so
         // there's no graceful degradation path here (the WGPU/CPU
         // backends live behind different enum variants).
+        crate::startup_trace::mark_vulkan_active();
+        let mut _vk_phase = crate::startup_trace::PhaseCursor::start("vk_entry_load");
         let entry =
             unsafe { Entry::load() }.expect("failed to load Vulkan loader (libvulkan)");
 
+        _vk_phase.next("vk_create_instance");
         let validation_requested = validation_requested();
         let instance = create_instance(&entry, &sugarloaf_window, validation_requested);
+        _vk_phase.pause();
         let _debug_messenger = if validation_requested {
             create_debug_messenger(&entry, &instance)
         } else {
             None
         };
         let surface_loader = khr::surface::Instance::new(&entry, &instance);
+        _vk_phase.next("vk_create_surface");
         let surface = create_surface(&entry, &instance, &sugarloaf_window);
 
+        _vk_phase.next("vk_pick_physical_device");
         let (physical_device, queue_family_index) =
             pick_physical_device(&instance, &surface_loader, surface);
 
+        _vk_phase.next("vk_create_device");
         let device = create_device(&instance, physical_device, queue_family_index);
+        _vk_phase.pause();
         let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
+        _vk_phase.next("vk_create_pipeline_cache");
         let pipeline_cache = create_pipeline_cache(&device);
+        _vk_phase.pause();
 
         let swapchain_loader = khr::swapchain::Device::new(&instance, &device);
 
+        _vk_phase.next("vk_create_swapchain");
         let (
             swapchain,
             swapchain_format,
@@ -255,7 +267,9 @@ impl VulkanContext {
             vk::SwapchainKHR::null(),
         );
 
+        _vk_phase.next("vk_create_frames");
         let frames = create_frames(&device, queue_family_index);
+        _vk_phase.end();
 
         // f16 = Vulkan's VK_KHR_shader_float16_int8 feature. Probe at
         // device creation time in a follow-up; for the MVP we report
@@ -327,6 +341,7 @@ impl VulkanContext {
     }
 
     fn recreate_swapchain(&mut self, width: u32, height: u32) {
+        let _trace = crate::startup_trace::span_first_recreate_swapchain();
         // The spec requires no resources tied to the old swapchain be
         // in use. Easiest safe path: wait for the device to go idle.
         // This is a resize, not a per-frame operation, so the stall is
@@ -441,6 +456,7 @@ impl VulkanContext {
 
     /// End the command buffer, submit, present, advance frame index.
     pub fn present_frame(&mut self, frame: VulkanFrame) {
+        let _trace = crate::startup_trace::span_first_present();
         let sync = &self.frames[frame.slot];
         unsafe {
             self.shared
@@ -1006,6 +1022,7 @@ impl Drop for VulkanImage {
 
 impl Drop for VulkanContext {
     fn drop(&mut self) {
+        let _trace_vk_ctx = crate::startup_trace::PhaseCursor::start("vk_context_drop");
         unsafe {
             // Idle the queue before tearing down anything that might
             // still be in flight (swapchain image views, sync prims).

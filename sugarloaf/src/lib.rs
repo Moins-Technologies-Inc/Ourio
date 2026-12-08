@@ -7,6 +7,9 @@ pub mod layout;
 mod premul;
 pub mod renderer;
 pub mod sprite;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod startup_trace;
 mod sugarloaf;
 pub mod text;
 
