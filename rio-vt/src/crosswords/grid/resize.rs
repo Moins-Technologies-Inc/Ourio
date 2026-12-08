@@ -12,6 +12,8 @@ use std::mem;
 impl Grid<Square> {
     /// Resize the grid's width and/or height.
     pub fn resize(&mut self, reflow: bool, lines: usize, columns: usize) {
+        self.styles_need_resync = true;
+
         // Use empty template cell for resetting cells due to resize.
         let template = mem::take(&mut self.cursor.template);
 

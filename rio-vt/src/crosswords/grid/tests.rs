@@ -989,3 +989,1292 @@ fn display_iter_starts_at_the_top_of_the_viewport() {
     grid.scroll_display(Scroll::Delta(1));
     assert_eq!(visible(&grid), "abcxyz", "scrolled to the top of history");
 }
+
+mod incremental_style_reclamation_tests {
+    use super::*;
+    use crate::config::colors::{AnsiColor, ColorRgb};
+    use crate::crosswords::style::{Style, DEFAULT_STYLE_ID};
+    use std::collections::HashSet;
+
+    fn rgb_style(n: usize) -> Style {
+        Style {
+            fg: AnsiColor::Spec(ColorRgb {
+                r: (n & 0xFF) as u8,
+                g: ((n >> 8) & 0xFF) as u8,
+                b: ((n >> 16) & 0xFF) as u8,
+            }),
+            ..Style::default()
+        }
+    }
+
+    fn intern_on_grid(grid: &mut Grid<Square>, style: Style) -> StyleId {
+        grid.set_template_style(style);
+        grid.sync_template_style();
+        grid.template_style_id()
+    }
+
+    fn write_styled_row(grid: &mut Grid<Square>, line: i32, id: StyleId) {
+        let cols = grid.columns();
+        for col in 0..cols {
+            let mut sq = Square::from_char('x');
+            sq.set_style_id(id);
+            grid[Line(line)][Column(col)] = sq;
+        }
+        grid[Line(line)].has_styles = id != DEFAULT_STYLE_ID;
+    }
+
+    fn assert_non_visible_oracle(grid: &Grid<Square>) {
+        let set = grid.style_set_ref();
+        assert_eq!(set.non_visible_refs_len(), set.len());
+        let mut expected = vec![0u32; set.len()];
+        for row in grid.raw.rows() {
+            for sq in &row.inner {
+                if let Some(id) = sq.style_id_for_reclaim() {
+                    assert!(
+                        row.has_styles,
+                        "row with !has_styles still carries styled cell id {id}"
+                    );
+                    expected[id as usize] += 1;
+                }
+            }
+        }
+        for line in 0..grid.screen_lines() as i32 {
+            let row = &grid.raw[Line(line)];
+            for sq in &row.inner {
+                if let Some(id) = sq.style_id_for_reclaim() {
+                    assert!(
+                        row.has_styles,
+                        "visible row {line} with !has_styles still carries styled cell id {id}"
+                    );
+                    expected[id as usize] -= 1;
+                }
+            }
+        }
+        for (id, &exp) in expected.iter().enumerate() {
+            assert_eq!(
+                set.non_visible_refcount(id as StyleId),
+                exp,
+                "non_visible_refcount mismatch for style id {id}"
+            );
+        }
+    }
+
+    fn enable_tracking(grid: &mut Grid<Square>) {
+        grid.set_sweep_high_water_for_test(1);
+        grid.reclaim_styles();
+        assert!(!grid.styles_need_resync());
+    }
+
+    #[test]
+    fn alt_screen_shrink_scroll_down_reclaim_grow_preserves_cached_row_styles() {
+        // Alt screen: max_scroll_limit == 0.
+        let mut grid = Grid::<Square>::new(6, 4, 0);
+        grid.set_sweep_high_water_for_test(1);
+        let style_a = rgb_style(101);
+        let style_b = rgb_style(202);
+        let id_a = intern_on_grid(&mut grid, style_a);
+        let id_b = intern_on_grid(&mut grid, style_b);
+
+        // Place style_a on rows 0..3 and style_b on rows 3..6.
+        for r in 0..3 {
+            write_styled_row(&mut grid, r, id_a);
+        }
+        for r in 3..6 {
+            write_styled_row(&mut grid, r, id_b);
+        }
+        // Reset template so neither style is held only by the cursor template.
+        intern_on_grid(&mut grid, Style::default());
+
+        // Shrink height: bottom rows (style_b) move into hidden cache (inner.len() > len).
+        grid.resize(false, 3, 4);
+        // Reclaim once to clear resync from resize so scroll_down runs incrementally.
+        grid.reclaim_styles();
+        assert!(!grid.styles_need_resync());
+
+        // Scroll down by 1 three times (reclaiming between steps so the
+        // bounded-cost cutoff does not mask scroll_down's incremental hooks)
+        // until ALL style_a rows move fully into the hidden cache and none
+        // remain on visible lines.
+        grid.scroll_down(&(Line(0)..Line(3)), 1);
+        assert!(!grid.styles_need_resync());
+        assert_non_visible_oracle(&grid);
+        grid.reclaim_styles();
+        grid.scroll_down(&(Line(0)..Line(3)), 1);
+        assert!(!grid.styles_need_resync());
+        assert_non_visible_oracle(&grid);
+        grid.reclaim_styles();
+        grid.scroll_down(&(Line(0)..Line(3)), 1);
+        assert!(!grid.styles_need_resync());
+        assert_non_visible_oracle(&grid);
+
+        // Reclaim styles while style_a lives ONLY in hidden cached rows, then intern
+        // a brand-new style to verify id_a was neither freed nor reused (F5).
+        grid.reclaim_styles();
+        assert_non_visible_oracle(&grid);
+        let style_c = rgb_style(303);
+        let id_c = intern_on_grid(&mut grid, style_c);
+        assert_ne!(
+            id_c, id_a,
+            "hidden-cached style_a id was prematurely freed and reused"
+        );
+        let cached_a_cells = grid
+            .raw
+            .rows()
+            .flat_map(|row| row.inner.iter())
+            .filter(|sq| sq.style_id_for_reclaim() == Some(id_a))
+            .count();
+        assert!(cached_a_cells > 0, "expected style_a cells in hidden cache");
+        for row in grid.raw.rows() {
+            for sq in &row.inner {
+                if sq.style_id_for_reclaim() == Some(id_a) {
+                    assert_eq!(grid.style_of(sq), style_a);
+                }
+            }
+        }
+
+        // Grow back to 6 lines and verify every non-default cell resolves to its real style.
+        grid.resize(false, 6, 4);
+        for line in 0..6 {
+            for col in 0..4 {
+                let sq = grid[Line(line)][Column(col)];
+                if let Some(id) = sq.style_id_checked() {
+                    if id != DEFAULT_STYLE_ID {
+                        let resolved = grid.style_of(&sq);
+                        assert!(
+                            resolved == style_a
+                                || resolved == style_b
+                                || resolved == style_c,
+                            "cached row style was freed/corrupted: got {resolved:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pooled_rows_after_reflow_and_clear_history_do_not_corrupt_reused_style_ids() {
+        let mut grid = Grid::<Square>::new(4, 6, 50);
+        grid.set_sweep_high_water_for_test(1);
+        for i in 1..=30 {
+            let id = intern_on_grid(&mut grid, rgb_style(i));
+            write_styled_row(&mut grid, 0, id);
+            grid.scroll_up(&(Line(0)..Line(4)), 1);
+        }
+        // Reflow + clear_history populates Storage::free pool.
+        grid.resize(true, 4, 3);
+        grid.clear_history();
+        intern_on_grid(&mut grid, Style::default());
+        grid.reclaim_styles();
+        assert!(!grid.styles_need_resync());
+        assert_non_visible_oracle(&grid);
+
+        // Scroll again so Storage::initialize recycles pooled rows.
+        let fresh_style = rgb_style(9999);
+        let fresh_id = intern_on_grid(&mut grid, fresh_style);
+        for _ in 0..20 {
+            write_styled_row(&mut grid, 0, fresh_id);
+            grid.scroll_up(&(Line(0)..Line(4)), 1);
+        }
+        assert_non_visible_oracle(&grid);
+        grid.reclaim_styles();
+        assert_eq!(grid.style_of(&grid[Line(-1)][Column(0)]), fresh_style);
+        assert_non_visible_oracle(&grid);
+    }
+
+    #[test]
+    fn cursor_and_saved_cursor_template_styles_reclaimed_after_change_across_sweeps() {
+        let mut grid = Grid::<Square>::new(4, 4, 10);
+        let s_cursor = rgb_style(11);
+        let s_saved = rgb_style(22);
+
+        let id_saved = intern_on_grid(&mut grid, s_saved);
+        grid.saved_cursor = grid.cursor.clone();
+
+        let id_cursor = intern_on_grid(&mut grid, s_cursor);
+
+        // Sweep 1: both template ids are live only in cursor / saved_cursor.
+        grid.reclaim_styles();
+        assert_eq!(grid.styles()[id_cursor as usize], s_cursor);
+        assert_eq!(grid.styles()[id_saved as usize], s_saved);
+
+        // Move both templates back to default.
+        intern_on_grid(&mut grid, Style::default());
+        grid.saved_cursor = grid.cursor.clone();
+
+        // Sweep 2: both ids must now be reclaimed (not leaked across sweeps).
+        grid.reclaim_styles();
+        assert_eq!(grid.style_set_ref().get(id_cursor), Style::default());
+        assert_eq!(grid.style_set_ref().get(id_saved), Style::default());
+    }
+
+    #[test]
+    fn full_resync_rebuilds_exact_counts_and_deduped_candidates() {
+        let mut grid = Grid::<Square>::new(4, 4, 20);
+        grid.set_sweep_high_water_for_test(1);
+        let shared = rgb_style(1);
+        let vis_only = rgb_style(2);
+        let hist_only = rgb_style(3);
+        let dead = rgb_style(4);
+
+        let id_shared = intern_on_grid(&mut grid, shared);
+        let id_hist = intern_on_grid(&mut grid, hist_only);
+        let id_vis = intern_on_grid(&mut grid, vis_only);
+        let id_dead = intern_on_grid(&mut grid, dead);
+        intern_on_grid(&mut grid, Style::default());
+
+        // Put shared and hist_only into scrollback.
+        write_styled_row(&mut grid, 0, id_shared);
+        grid.scroll_up(&(Line(0)..Line(4)), 1);
+        write_styled_row(&mut grid, 0, id_hist);
+        grid.scroll_up(&(Line(0)..Line(4)), 1);
+        // Put shared and vis_only on visible rows.
+        write_styled_row(&mut grid, 0, id_shared);
+        write_styled_row(&mut grid, 1, id_vis);
+
+        // Trigger full resync via resize.
+        grid.resize(false, 4, 4);
+        assert!(grid.styles_need_resync());
+
+        let before_resync = grid.last_reclaim_stats.resync_count;
+        grid.reclaim_styles();
+        assert!(!grid.styles_need_resync());
+        assert_eq!(grid.last_reclaim_stats.resync_count, before_resync + 1);
+        assert_eq!(grid.style_set_ref().evicted_zero_candidates(), 0);
+        assert_eq!(grid.style_set_ref().get(id_dead), Style::default());
+
+        // Exact counts: id_shared has 4 non-visible cells, id_hist has 4, id_vis has 0.
+        assert_eq!(grid.style_set_ref().non_visible_refcount(id_shared), 4);
+        assert_eq!(grid.style_set_ref().non_visible_refcount(id_hist), 4);
+        assert_eq!(grid.style_set_ref().non_visible_refcount(id_vis), 0);
+        assert_non_visible_oracle(&grid);
+
+        // Zero duplicate entries in zero_candidates.
+        let cands = grid.style_set_ref().zero_candidates();
+        let uniq: HashSet<StyleId> = cands.iter().copied().collect();
+        assert_eq!(
+            cands.len(),
+            uniq.len(),
+            "duplicate entries in zero_candidates"
+        );
+        assert!(uniq.contains(&id_vis));
+
+        // Subsequent sweep is incremental (resync_count unchanged) and clean.
+        grid.reclaim_styles();
+        assert_eq!(grid.last_reclaim_stats.resync_count, before_resync + 1);
+        assert_non_visible_oracle(&grid);
+    }
+
+    fn saturate_grid_cleanly(
+        lines: usize,
+        cols: usize,
+        history: usize,
+    ) -> (Grid<Square>, usize) {
+        let mut grid = Grid::<Square>::new(lines, cols, history);
+        let mut next_style = 1usize;
+        while grid.styles().len() < u16::MAX as usize {
+            for col in 0..cols {
+                let id = intern_on_grid(&mut grid, rgb_style(next_style));
+                next_style += 1;
+                let mut sq = Square::from_char('a');
+                sq.set_style_id(id);
+                grid[Line(0)][Column(col)] = sq;
+                grid[Line(0)].has_styles = true;
+                if grid.styles().len() >= u16::MAX as usize {
+                    break;
+                }
+            }
+            grid.scroll_up(&(Line(0)..Line(lines as i32)), 1);
+        }
+        // Drain any remaining free slots so the table is genuinely saturated.
+        while !grid.style_set_ref().is_saturated() {
+            let id = intern_on_grid(&mut grid, rgb_style(next_style));
+            next_style += 1;
+            if id != DEFAULT_STYLE_ID {
+                grid[Line(0)][Column(0)] = Square::from_char('a').with_style_id(id);
+                grid[Line(0)].has_styles = true;
+                grid.scroll_up(&(Line(0)..Line(lines as i32)), 1);
+            }
+        }
+        // Run one sweep at saturation so `novel_since_sweep == 0` and
+        // `evicted_zero_candidates == 0` -> `should_sweep()` is FALSE (F2a).
+        grid.reclaim_styles();
+        assert!(grid.style_set_ref().is_saturated());
+        assert!(!grid.style_set_ref().should_sweep());
+        (grid, next_style)
+    }
+
+    #[test]
+    fn saturated_table_recovers_on_first_novel_intern_after_clear_history() {
+        // Test both a small grid (history > MAX_CACHE_SIZE) and a wide 54x191 grid
+        // where 350 dense lines saturate u16::MAX with history <= MAX_CACHE_SIZE (F2a, F2b).
+        for (lines, cols, history) in [(4usize, 40usize, 2000usize), (54, 191, 10_000)] {
+            let (mut grid, next_style) = saturate_grid_cleanly(lines, cols, history);
+            // Normal sweep trigger must NOT be armed before clear_history (kills m11).
+            assert!(
+                !grid.style_set_ref().should_sweep(),
+                "({lines}x{cols}): should_sweep must be false before clear_history"
+            );
+
+            grid.clear_history();
+            grid.reset_region(..);
+            assert!(
+                !grid.style_set_ref().should_sweep(),
+                "({lines}x{cols}): should_sweep must still be false after clear_history"
+            );
+            assert!(grid.styles_need_resync());
+
+            let recovered_style = rgb_style(next_style + 100);
+            let recovered_id = intern_on_grid(&mut grid, recovered_style);
+            assert_ne!(
+                recovered_id, DEFAULT_STYLE_ID,
+                "({lines}x{cols}): first novel intern after clear_history on a saturated table must recover immediately"
+            );
+            assert_eq!(grid.style_set_ref().get(recovered_id), recovered_style);
+            assert_non_visible_oracle(&grid);
+        }
+    }
+
+    #[test]
+    fn saturated_table_recovers_after_update_history_shrink_on_wide_grid() {
+        // Wide 54x191 grid saturates in ~350 lines (<= MAX_CACHE_SIZE). Lowering
+        // max_scroll_limit via update_history(0) must release those styles too.
+        let (mut grid, next_style) = saturate_grid_cleanly(54, 191, 10_000);
+        assert!(!grid.style_set_ref().should_sweep());
+
+        grid.update_history(0);
+        grid.reset_region(..);
+        assert!(!grid.style_set_ref().should_sweep());
+
+        let recovered_style = rgb_style(next_style + 200);
+        let recovered_id = intern_on_grid(&mut grid, recovered_style);
+        assert_ne!(
+            recovered_id, DEFAULT_STYLE_ID,
+            "first novel intern after update_history(0) on a wide saturated grid must recover"
+        );
+        assert_eq!(grid.style_set_ref().get(recovered_id), recovered_style);
+        assert_non_visible_oracle(&grid);
+    }
+
+    fn assert_grids_cells_equal(a: &Grid<Square>, b: &Grid<Square>) {
+        assert_eq!(a.history_size(), b.history_size());
+        assert_eq!(a.screen_lines(), b.screen_lines());
+        assert_eq!(a.columns(), b.columns());
+        let hist = a.history_size() as i32;
+        let screen = a.screen_lines() as i32;
+        for line in -hist..screen {
+            for col in 0..a.columns() {
+                let sa = &a[Line(line)][Column(col)];
+                let sb = &b[Line(line)][Column(col)];
+                assert_eq!(sa.c(), sb.c(), "char mismatch at ({line}, {col})");
+                assert_eq!(
+                    a.style_of(sa),
+                    b.style_of(sb),
+                    "style mismatch at ({line}, {col})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scroll_up_positions_exceeding_screen_lines_sets_resync_without_panic() {
+        // F1a + F8: valid on base commit; must not panic in debug or release and
+        // must leave every active cell (-history..screen_lines) identical to an
+        // untracked twin grid immediately after scroll_up (before any reset).
+        let mut grid = Grid::<Square>::new(4, 4, 100);
+        let mut twin = Grid::<Square>::new(4, 4, 100);
+        enable_tracking(&mut grid);
+        let s = rgb_style(77);
+        let id = intern_on_grid(&mut grid, s);
+        let twin_id = intern_on_grid(&mut twin, s);
+        write_styled_row(&mut grid, 0, id);
+        write_styled_row(&mut twin, 0, twin_id);
+        grid[Line(1)][Column(1)] = Square::from_char('q');
+        twin[Line(1)][Column(1)] = Square::from_char('q');
+        intern_on_grid(&mut grid, Style::default());
+        intern_on_grid(&mut twin, Style::default());
+
+        grid.scroll_up(&(Line(0)..Line(4)), 6);
+        twin.scroll_up(&(Line(0)..Line(4)), 6);
+        assert!(grid.styles_need_resync());
+        assert!(twin.styles_need_resync());
+        assert_grids_cells_equal(&grid, &twin);
+
+        grid.reclaim_styles();
+        assert!(!grid.styles_need_resync());
+        assert_non_visible_oracle(&grid);
+    }
+
+    #[test]
+    fn scroll_up_positions_exceeding_subregion_end_sets_resync_and_preserves_oracle() {
+        // F1b + F8: region.start == 0 and region.end < positions <= screen_lines.
+        // Compare against an untracked twin grid immediately after scroll_up
+        // before any reset_region (kills r7d/r7e).
+        let mut grid = Grid::<Square>::new(6, 4, 100);
+        let mut twin = Grid::<Square>::new(6, 4, 100);
+        enable_tracking(&mut grid);
+        let s_fixed = rgb_style(88);
+        let s_tmpl = rgb_style(99);
+        let id_fixed = intern_on_grid(&mut grid, s_fixed);
+        let twin_fixed = intern_on_grid(&mut twin, s_fixed);
+        write_styled_row(&mut grid, 0, id_fixed);
+        write_styled_row(&mut twin, 0, twin_fixed);
+        write_styled_row(&mut grid, 3, id_fixed);
+        write_styled_row(&mut twin, 3, twin_fixed);
+        grid[Line(4)][Column(2)] = Square::from_char('F');
+        twin[Line(4)][Column(2)] = Square::from_char('F');
+        let id_tmpl = intern_on_grid(&mut grid, s_tmpl);
+        let _ = intern_on_grid(&mut twin, s_tmpl);
+
+        grid.scroll_up(&(Line(0)..Line(3)), 4);
+        twin.scroll_up(&(Line(0)..Line(3)), 4);
+        assert!(grid.styles_need_resync());
+        assert_grids_cells_equal(&grid, &twin);
+
+        // Clear visible rows and template, then reclaim: Line(-1) was reset with
+        // id_tmpl so id_tmpl MUST remain live and oracle counts must match exactly.
+        intern_on_grid(&mut grid, Style::default());
+        grid.reset_region(..);
+        grid.reclaim_styles();
+        assert!(!grid.styles_need_resync());
+        assert_eq!(
+            grid.style_of(&grid[Line(-1)][Column(0)]),
+            s_tmpl,
+            "template style written to Line(-1) must not be freed"
+        );
+        assert_eq!(grid.style_set_ref().get(id_tmpl), s_tmpl);
+        assert_non_visible_oracle(&grid);
+    }
+
+    #[test]
+    fn sweep_count_bounded_under_saturation_with_retained_candidates() {
+        const SWEEP_MIN_NOVEL: usize = 4096;
+        const EVICTED_SWEEP_THRESHOLD: usize = 256;
+
+        // Part 1: Saturation without evictions — 100k novel interns with live scrollback.
+        let mut grid = Grid::<Square>::new(4, 70, 1200);
+        let mut next_style = 1usize;
+        while grid.styles().len() < u16::MAX as usize {
+            for col in 0..70 {
+                let id = intern_on_grid(&mut grid, rgb_style(next_style));
+                next_style += 1;
+                let mut sq = Square::from_char('a');
+                sq.set_style_id(id);
+                grid[Line(0)][Column(col)] = sq;
+                grid[Line(0)].has_styles = true;
+                if grid.styles().len() >= u16::MAX as usize {
+                    break;
+                }
+            }
+            grid.scroll_up(&(Line(0)..Line(4)), 1);
+        }
+        // Keep a retained visible style + cursor template active.
+        let vis_id = grid[Line(-1)][Column(0)].style_id();
+        write_styled_row(&mut grid, 1, vis_id);
+
+        let sweeps_before = grid.last_reclaim_stats.sweep_count;
+        let resyncs_before = grid.last_reclaim_stats.resync_count;
+        let novel_interns = 100_000usize;
+        for _ in 0..novel_interns {
+            let _ = intern_on_grid(&mut grid, rgb_style(next_style));
+            next_style += 1;
+        }
+        let sweeps = grid.last_reclaim_stats.sweep_count - sweeps_before;
+        let resyncs = grid.last_reclaim_stats.resync_count - resyncs_before;
+        let bound = novel_interns / SWEEP_MIN_NOVEL + resyncs + 1;
+        assert!(
+            sweeps <= bound,
+            "sweep_count ({sweeps}) exceeded bound ({bound}) without evictions"
+        );
+
+        // Part 2: Saturation with evictions — scrolling off styled rows triggers
+        // eviction-driven recovery well before SWEEP_MIN_NOVEL (4096) novel interns.
+        let sweeps_before_evict = grid.last_reclaim_stats.sweep_count;
+        let resyncs_before_evict = grid.last_reclaim_stats.resync_count;
+        // Fill history to cap + push past MAX_CACHE_SIZE so styled rows recycle out.
+        let mut evicted_rows = 0usize;
+        for _ in 0..2400 {
+            grid.scroll_up(&(Line(0)..Line(4)), 1);
+            evicted_rows += 1;
+        }
+        // Fewer than SWEEP_MIN_NOVEL novel interns should now recover via evicted_zero_candidates.
+        let mut recovered = false;
+        let mut evict_novel = 0usize;
+        for _ in 0..512 {
+            let id = intern_on_grid(&mut grid, rgb_style(next_style));
+            next_style += 1;
+            evict_novel += 1;
+            if id != DEFAULT_STYLE_ID {
+                recovered = true;
+                break;
+            }
+        }
+        assert!(
+            recovered,
+            "saturated table should recover from evictions within 512 novel interns"
+        );
+        let evict_sweeps = grid.last_reclaim_stats.sweep_count - sweeps_before_evict;
+        let evict_resyncs = grid.last_reclaim_stats.resync_count - resyncs_before_evict;
+        let max_evicted_zero_events = evicted_rows * 70;
+        let evict_bound = evict_novel / SWEEP_MIN_NOVEL
+            + max_evicted_zero_events / EVICTED_SWEEP_THRESHOLD
+            + evict_resyncs
+            + 1;
+        assert!(
+            evict_sweeps <= evict_bound,
+            "sweep_count ({evict_sweeps}) exceeded bound ({evict_bound}) with evictions"
+        );
+
+        // Part 3 (F4, kills m12): Interleaved saturation loop where each scroll_up
+        // causes 1 non-visible style refcount to drop to 0 while that style stays
+        // pinned on a visible row (so `freed == 0` and `is_saturated()` stays true).
+        // With EVICTED_SWEEP_THRESHOLD = 1 this would sweep on every single step
+        // (2048 sweeps > bound 9).
+        let mut thrash = Grid::<Square>::new(5, 16_400, 0);
+        let mut tid = 1usize;
+        'fill: for row in 1..5i32 {
+            for col in 0..16_400 {
+                if thrash.style_set_ref().is_saturated() {
+                    break 'fill;
+                }
+                let id = intern_on_grid(&mut thrash, rgb_style(tid));
+                tid += 1;
+                if id != DEFAULT_STYLE_ID {
+                    thrash[Line(row)][Column(col)] =
+                        Square::from_char('a').with_style_id(id);
+                    thrash[Line(row)].has_styles = true;
+                }
+            }
+        }
+        intern_on_grid(&mut thrash, Style::default());
+        thrash.reclaim_styles();
+        assert!(thrash.style_set_ref().is_saturated());
+        assert!(!thrash.style_set_ref().should_sweep());
+
+        let pinned = thrash[Line(2)][Column(0)].style_id();
+        let sweeps_before_thrash = thrash.last_reclaim_stats.sweep_count;
+        let resyncs_before_thrash = thrash.last_reclaim_stats.resync_count;
+        const ITERS: usize = 2_048;
+        for _ in 0..ITERS {
+            // Put 1 cell of `pinned` on Line(0); scroll_up on region 0..1 (1-row
+            // top-anchored region) adds +1 then removes -1 on `pinned` (1 zero-transition),
+            // leaving Lines 1..=4 untouched so all 65,534 styles remain live (freed == 0).
+            thrash[Line(0)][Column(0)] = Square::from_char('p').with_style_id(pinned);
+            thrash[Line(0)].has_styles = true;
+            thrash.scroll_up(&(Line(0)..Line(1)), 1);
+            let _ = intern_on_grid(&mut thrash, rgb_style(tid));
+            tid += 1;
+        }
+        let thrash_sweeps = thrash.last_reclaim_stats.sweep_count - sweeps_before_thrash;
+        let thrash_resyncs =
+            thrash.last_reclaim_stats.resync_count - resyncs_before_thrash;
+        let thrash_bound = ITERS / SWEEP_MIN_NOVEL
+            + ITERS / EVICTED_SWEEP_THRESHOLD
+            + thrash_resyncs
+            + 1;
+        assert!(
+            thrash_sweeps <= thrash_bound,
+            "interleaved saturation sweep_count ({thrash_sweeps}) exceeded bound ({thrash_bound})"
+        );
+        assert!(
+            thrash_sweeps >= ITERS / EVICTED_SWEEP_THRESHOLD,
+            "expected eviction threshold to fire during interleaved saturation (got {thrash_sweeps})"
+        );
+    }
+
+    #[test]
+    fn unstyled_rows_visit_zero_cells_during_scroll_and_reclaim() {
+        let mut grid = Grid::<Square>::new(24, 80, 500);
+        for _ in 0..600 {
+            for col in 0..80 {
+                grid[Line(0)][Column(col)] = Square::from_char('A');
+            }
+            assert!(!grid[Line(0)].has_styles);
+            grid.scroll_up(&(Line(0)..Line(24)), 1);
+        }
+        assert_eq!(
+            grid.last_reclaim_stats.boundary_cells_visited, 0,
+            "unstyled rows must visit 0 cells on boundary crossings"
+        );
+        grid.reclaim_styles();
+        assert_eq!(
+            grid.last_reclaim_stats.rows_visited, 0,
+            "unstyled rows must visit 0 rows during reclaim_styles"
+        );
+        assert_eq!(
+            grid.last_reclaim_stats.cells_visited, 0,
+            "unstyled rows must visit 0 cells during reclaim_styles"
+        );
+
+        // Also verify !row.has_styles skips unstyled rows when tracking IS active (kills m13).
+        enable_tracking(&mut grid);
+        for _ in 0..20 {
+            for col in 0..80 {
+                grid[Line(0)][Column(col)] = Square::from_char('B');
+            }
+            assert!(!grid[Line(0)].has_styles);
+            grid.scroll_up(&(Line(0)..Line(24)), 1);
+        }
+        assert_eq!(
+            grid.last_reclaim_stats.boundary_cells_visited, 0,
+            "unstyled rows must visit 0 cells on boundary crossings even while tracking"
+        );
+        grid.reclaim_styles();
+        assert_eq!(grid.last_reclaim_stats.rows_visited, 0);
+        assert_eq!(grid.last_reclaim_stats.cells_visited, 0);
+    }
+
+    #[test]
+    fn evicted_scrollback_row_reclaims_after_ring_recycle_small_and_large_caps() {
+        for cap in [10usize, 1_000usize] {
+            let mut grid = Grid::<Square>::new(4, 4, cap);
+            enable_tracking(&mut grid);
+            let target = rgb_style(4242);
+            let target_id = intern_on_grid(&mut grid, target);
+            write_styled_row(&mut grid, 0, target_id);
+            intern_on_grid(&mut grid, Style::default());
+
+            // Scroll the target row into scrollback.
+            grid.scroll_up(&(Line(0)..Line(4)), 1);
+            grid.reclaim_styles();
+            assert_eq!(
+                grid.style_set_ref().get(target_id),
+                target,
+                "cap={cap}: row in scrollback must stay live"
+            );
+
+            // Scroll past cap + MAX_CACHE_SIZE (1000) + screen_lines so the ring slot
+            // rotates back into the viewport and is reset.
+            for _ in 0..(cap + 1_010) {
+                grid.scroll_up(&(Line(0)..Line(4)), 1);
+            }
+            assert_non_visible_oracle(&grid);
+            grid.reclaim_styles();
+            assert_eq!(
+                grid.style_set_ref().get(target_id),
+                Style::default(),
+                "cap={cap}: recycled scrollback row's style must be reclaimed"
+            );
+        }
+    }
+
+    #[test]
+    fn default_style_and_bg_only_cells_never_counted_or_freed() {
+        // Part 1: unstyled row with bg-only cells visits 0 cells.
+        let mut grid = Grid::<Square>::new(4, 6, 10);
+        let mut bg_pal = Square::default();
+        bg_pal.set_bg_palette(5);
+        let mut bg_rgb = Square::default();
+        bg_rgb.set_bg_rgb(3, 0, 20);
+
+        grid[Line(0)][Column(0)] = Square::from_char('d');
+        grid[Line(0)][Column(1)] = bg_pal;
+        grid[Line(0)][Column(2)] = bg_rgb;
+        grid.scroll_up(&(Line(0)..Line(4)), 1);
+        grid.reclaim_styles();
+
+        assert_eq!(
+            grid.style_set_ref().non_visible_refcount(DEFAULT_STYLE_ID),
+            0
+        );
+        assert!(!grid.style_set_ref().has_candidate_bit(DEFAULT_STYLE_ID));
+        assert!(!grid
+            .style_set_ref()
+            .zero_candidates()
+            .contains(&DEFAULT_STYLE_ID));
+        assert_eq!(grid.style_set_ref().get(DEFAULT_STYLE_ID), Style::default());
+        assert_eq!(grid.last_reclaim_stats.boundary_cells_visited, 0);
+        assert_eq!(grid.last_reclaim_stats.cells_visited, 0);
+
+        // Part 2 (F7 / kills r4a): with tracking active and a row holding
+        // `has_styles == true`, bg-only cells whose raw bits 32..47 alias live
+        // StyleIds (5 for bg_palette(5), 3 for bg_rgb(3, 0, 20)) must NOT be
+        // counted, and those aliased StyleIds must be reclaimed.
+        let mut tracked = Grid::<Square>::new(4, 6, 20);
+        enable_tracking(&mut tracked);
+        let ids: Vec<StyleId> = (1..=8)
+            .map(|i| intern_on_grid(&mut tracked, rgb_style(i)))
+            .collect();
+        let id_1 = ids[0];
+        let id_3 = ids[2];
+        let id_5 = ids[4];
+        assert_eq!(id_3, 3);
+        assert_eq!(id_5, 5);
+        intern_on_grid(&mut tracked, Style::default());
+
+        tracked[Line(0)][Column(0)] = Square::from_char('s').with_style_id(id_1);
+        tracked[Line(0)][Column(1)] = bg_pal;
+        tracked[Line(0)][Column(2)] = bg_rgb;
+        tracked[Line(0)][Column(3)] = Square::from_char('d');
+        tracked[Line(0)].has_styles = true;
+        tracked.scroll_up(&(Line(0)..Line(4)), 1);
+
+        assert!(!tracked.styles_need_resync());
+        assert_eq!(tracked.style_set_ref().non_visible_refcount(id_1), 1);
+        assert_eq!(
+            tracked.style_set_ref().non_visible_refcount(id_3),
+            0,
+            "bg_rgb(3, 0, 20) raw bits must not count toward StyleId 3"
+        );
+        assert_eq!(
+            tracked.style_set_ref().non_visible_refcount(id_5),
+            0,
+            "bg_palette(5) raw bits must not count toward StyleId 5"
+        );
+        tracked.reclaim_styles();
+        assert_non_visible_oracle(&tracked);
+        // After reclaiming, id_3 and id_5 must be freed (either tombstoned or
+        // truncated off the tail).
+        assert!(
+            (id_3 as usize) >= tracked.style_set_ref().len()
+                || tracked.style_set_ref().is_tombstoned(id_3),
+            "aliased StyleId 3 must be reclaimed"
+        );
+        assert!(
+            (id_5 as usize) >= tracked.style_set_ref().len()
+                || tracked.style_set_ref().is_tombstoned(id_5),
+            "aliased StyleId 5 must be reclaimed"
+        );
+    }
+
+    #[test]
+    fn reclaim_styles_work_is_independent_of_scrollback_depth() {
+        const LINES: usize = 24;
+        const COLS: usize = 80;
+
+        for scrollback in [0usize, 1_000usize, 20_000usize] {
+            let mut grid = Grid::<Square>::new(LINES, COLS, scrollback);
+            enable_tracking(&mut grid);
+            let resyncs_before = grid.last_reclaim_stats.resync_count;
+            for i in 0..scrollback {
+                let id = intern_on_grid(&mut grid, rgb_style((i % 2000) + 1));
+                write_styled_row(&mut grid, 0, id);
+                grid.scroll_up(&(Line(0)..Line(LINES as i32)), 1);
+            }
+            // Style all visible rows as well.
+            for r in 0..LINES as i32 {
+                let id = intern_on_grid(&mut grid, rgb_style(5000 + r as usize));
+                write_styled_row(&mut grid, r, id);
+            }
+
+            grid.reclaim_styles();
+            assert!(
+                grid.last_reclaim_stats.rows_visited <= LINES,
+                "scrollback={scrollback}: rows_visited={} exceeded screen_lines={LINES}",
+                grid.last_reclaim_stats.rows_visited
+            );
+            assert!(
+                grid.last_reclaim_stats.cells_visited <= LINES * COLS,
+                "scrollback={scrollback}: cells_visited={} exceeded {}",
+                grid.last_reclaim_stats.cells_visited,
+                LINES * COLS
+            );
+            assert_eq!(grid.last_reclaim_stats.resync_count, resyncs_before);
+        }
+    }
+
+    #[test]
+    fn light_colour_rows_below_high_water_visit_zero_cells_and_never_sweep() {
+        // Default production thresholds (SWEEP_HIGH_WATER = 32,768): 5 styles
+        // scrolled across a full 1,000-line scrollback must visit 0 boundary cells
+        // and never run a recount or sweep.
+        let mut grid = Grid::<Square>::new(24, 80, 1_000);
+        let ids: Vec<StyleId> = (1..=5)
+            .map(|i| intern_on_grid(&mut grid, rgb_style(i)))
+            .collect();
+        for i in 0..3_000usize {
+            let id = ids[i % ids.len()];
+            grid[Line(0)][Column(0)] = Square::from_char('w').with_style_id(id);
+            grid[Line(0)][Column(1)] = Square::from_char('o').with_style_id(id);
+            grid[Line(0)].has_styles = true;
+            grid.scroll_up(&(Line(0)..Line(24)), 1);
+        }
+        assert_eq!(
+            grid.last_reclaim_stats.boundary_cells_visited, 0,
+            "below SWEEP_HIGH_WATER, boundary hooks must visit 0 cells"
+        );
+        assert_eq!(grid.last_reclaim_stats.rows_visited, 0);
+        assert_eq!(grid.last_reclaim_stats.cells_visited, 0);
+        assert_eq!(grid.last_reclaim_stats.sweep_count, 0);
+        assert_eq!(grid.last_reclaim_stats.resync_count, 0);
+    }
+
+    #[test]
+    fn crossing_high_water_runs_one_full_recount_then_incremental_sweeps() {
+        // Production thresholds: stay untracked below 32,768, perform exactly one
+        // full recount at the first sweep after crossing 32,768, then run
+        // incremental sweeps (rows_visited <= screen_lines) matching the oracle.
+        const LINES: usize = 24;
+        const COLS: usize = 80;
+        let mut grid = Grid::<Square>::new(LINES, COLS, 1_000);
+        let mut next_id = 1usize;
+
+        // Intern 32,000 styles (< 32,768) across 400 scrolled rows: 0 boundary work.
+        for _ in 0..400 {
+            for col in 0..COLS {
+                let id = intern_on_grid(&mut grid, rgb_style(next_id));
+                next_id += 1;
+                grid[Line(0)][Column(col)] = Square::from_char('a').with_style_id(id);
+            }
+            grid[Line(0)].has_styles = true;
+            grid.scroll_up(&(Line(0)..Line(LINES as i32)), 1);
+        }
+        assert_eq!(
+            grid.last_reclaim_stats.boundary_cells_visited, 0,
+            "must visit 0 boundary cells before crossing SWEEP_HIGH_WATER"
+        );
+        assert_eq!(grid.last_reclaim_stats.sweep_count, 0);
+        assert_eq!(grid.last_reclaim_stats.resync_count, 0);
+
+        // Push past SWEEP_HIGH_WATER (32,768) until the first automatic sweep runs.
+        while grid.last_reclaim_stats.sweep_count == 0 {
+            for col in 0..COLS {
+                let id = intern_on_grid(&mut grid, rgb_style(next_id));
+                next_id += 1;
+                grid[Line(0)][Column(col)] = Square::from_char('b').with_style_id(id);
+            }
+            grid[Line(0)].has_styles = true;
+            grid.scroll_up(&(Line(0)..Line(LINES as i32)), 1);
+        }
+        assert_eq!(
+            grid.last_reclaim_stats.resync_count, 1,
+            "first sweep after crossing high water must perform exactly one full recount"
+        );
+        assert!(!grid.styles_need_resync(), "tracking must now be active");
+        assert_non_visible_oracle(&grid);
+
+        // Scroll more styled rows and run a second sweep: must be incremental.
+        for _ in 0..50 {
+            let id = intern_on_grid(&mut grid, rgb_style(next_id));
+            next_id += 1;
+            write_styled_row(&mut grid, 0, id);
+            grid.scroll_up(&(Line(0)..Line(LINES as i32)), 1);
+        }
+        grid.reclaim_styles();
+        assert_eq!(
+            grid.last_reclaim_stats.resync_count, 1,
+            "subsequent sweep while above low water must stay incremental (no second recount)"
+        );
+        assert!(
+            grid.last_reclaim_stats.rows_visited <= LINES,
+            "rows_visited={} exceeded screen_lines={LINES}",
+            grid.last_reclaim_stats.rows_visited
+        );
+        assert!(grid.last_reclaim_stats.cells_visited <= LINES * COLS);
+        assert_non_visible_oracle(&grid);
+    }
+
+    #[test]
+    fn dropping_below_high_water_and_scrolling_stops_tracking_via_cutoff() {
+        let mut grid = Grid::<Square>::new(6, 10, 50);
+        grid.set_sweep_high_water_for_test(64);
+        let mut next_id = 1usize;
+
+        // 1) Below high_water (64): untracked, 0 boundary cells visited.
+        for _ in 0..5 {
+            for col in 0..10 {
+                let id = intern_on_grid(&mut grid, rgb_style(next_id));
+                next_id += 1;
+                grid[Line(0)][Column(col)] = Square::from_char('a').with_style_id(id);
+            }
+            grid[Line(0)].has_styles = true;
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        assert_eq!(grid.last_reclaim_stats.boundary_cells_visited, 0);
+
+        // 2) Cross high_water (64) and reclaim -> first full recount turns tracking ON.
+        for _ in 0..25 {
+            let _ = intern_on_grid(&mut grid, rgb_style(next_id));
+            next_id += 1;
+        }
+        intern_on_grid(&mut grid, Style::default());
+        grid.reclaim_styles();
+        assert_eq!(grid.last_reclaim_stats.resync_count, 1);
+        assert!(!grid.styles_need_resync());
+        assert_non_visible_oracle(&grid);
+
+        // 3) Oscillate around high_water (64) with frequent sweeps: no flapping.
+        for _ in 0..10 {
+            for _ in 0..20 {
+                let _ = intern_on_grid(&mut grid, rgb_style(next_id));
+                next_id += 1;
+            }
+            intern_on_grid(&mut grid, Style::default());
+            grid.reclaim_styles();
+            assert!(!grid.styles_need_resync());
+            assert_non_visible_oracle(&grid);
+        }
+        assert_eq!(
+            grid.last_reclaim_stats.resync_count, 1,
+            "oscillating around high_water must not flap resyncs"
+        );
+
+        // 4) Clear history and visible rows -> styles_need_resync = true; even
+        // after a reclaim, scrolling with 1 style hits the cutoff and stops tracking.
+        grid.clear_history();
+        grid.reset_region(..);
+        grid.reclaim_styles();
+        let s_small = intern_on_grid(&mut grid, rgb_style(next_id));
+        next_id += 1;
+        for _ in 0..200 {
+            write_styled_row(&mut grid, 0, s_small);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        assert!(
+            grid.styles_need_resync(),
+            "scrolling without sweeps must trip cutoff and stop tracking"
+        );
+        let visits_at_stop = grid.last_reclaim_stats.boundary_cells_visited;
+        for _ in 0..50 {
+            write_styled_row(&mut grid, 0, s_small);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        assert_eq!(
+            grid.last_reclaim_stats.boundary_cells_visited, visits_at_stop,
+            "after cutoff stops tracking, boundary hooks must visit 0 more cells"
+        );
+
+        // 5) Grow back past high_water (64): slow post-cutoff sweep stays untracked,
+        // then a frequent sweep (7 scrolled rows, 2 * 7 <= 50) restarts tracking.
+        grid.reclaim_styles();
+        assert!(
+            grid.styles_need_resync(),
+            "slow post-cutoff sweep must stay untracked"
+        );
+        for _ in 0..7 {
+            for col in 0..10 {
+                let id = intern_on_grid(&mut grid, rgb_style(next_id));
+                next_id += 1;
+                grid[Line(0)][Column(col)] = Square::from_char('c').with_style_id(id);
+            }
+            grid[Line(0)].has_styles = true;
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        let resyncs_before_restart = grid.last_reclaim_stats.resync_count;
+        grid.reclaim_styles();
+        assert_eq!(
+            grid.last_reclaim_stats.resync_count,
+            resyncs_before_restart + 1
+        );
+        assert!(!grid.styles_need_resync());
+        assert_non_visible_oracle(&grid);
+    }
+
+    #[test]
+    fn stable_large_table_hits_cutoff_and_stops_tracking_without_sweeps() {
+        // Test 1 (kills c1): stable large table, no novel interns, 2,000 scrolled
+        // styled rows across a 20-line scrollback (10 cols -> recount budget = 200 cells).
+        // Boundary hooks must stop once budget is reached, with zero sweeps.
+        let mut grid = Grid::<Square>::new(6, 10, 20);
+        grid.set_sweep_high_water_for_test(64);
+
+        let mut ids = Vec::with_capacity(80);
+        for i in 1..=80 {
+            ids.push(intern_on_grid(&mut grid, rgb_style(i)));
+        }
+        for i in 0..20 {
+            write_styled_row(&mut grid, 0, ids[i]);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        grid.reclaim_styles();
+        assert!(!grid.styles_need_resync());
+        assert_non_visible_oracle(&grid);
+
+        let visits_before = grid.last_reclaim_stats.boundary_cells_visited;
+        let sweeps_before = grid.last_reclaim_stats.sweep_count;
+        let budget = 20 * 10;
+
+        for i in 0..2_000usize {
+            write_styled_row(&mut grid, 0, ids[i % ids.len()]);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+
+        let visits_delta = grid.last_reclaim_stats.boundary_cells_visited - visits_before;
+        assert_eq!(
+            grid.last_reclaim_stats.sweep_count, sweeps_before,
+            "no sweep should run when no novel interns arrive"
+        );
+        assert!(
+            grid.styles_need_resync(),
+            "cutoff must trip and set styles_need_resync = true"
+        );
+        assert!(
+            visits_delta <= budget,
+            "hook work {visits_delta} exceeded recount budget {budget}"
+        );
+    }
+
+    #[test]
+    fn saturation_after_cutoff_recovers_via_full_recount_and_matches_oracle() {
+        // Test 2: after cutoff stops tracking, later saturation still recovers
+        // through a full recount and restores exact oracle counts.
+        let mut grid = Grid::<Square>::new(6, 100, 700);
+        grid.set_sweep_high_water_for_test(64);
+
+        let mut ids = Vec::with_capacity(80);
+        for i in 1..=80 {
+            ids.push(intern_on_grid(&mut grid, rgb_style(i)));
+        }
+        for i in 0..700 {
+            write_styled_row(&mut grid, 0, ids[i % ids.len()]);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        grid.reclaim_styles();
+        assert!(!grid.styles_need_resync());
+        // Scroll 800 styled rows (> 700 history_size budget).
+        for i in 0..800 {
+            write_styled_row(&mut grid, 0, ids[i % ids.len()]);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        assert!(grid.styles_need_resync(), "cutoff must have fired");
+
+        // Now fill scrollback with distinct styles until the table saturates at u16::MAX.
+        let mut next_id = 81usize;
+        while !grid.style_set_ref().is_saturated() {
+            for col in 0..100 {
+                let id = intern_on_grid(&mut grid, rgb_style(next_id));
+                next_id += 1;
+                grid[Line(0)][Column(col)] = Square::from_char('s').with_style_id(id);
+                if grid.style_set_ref().is_saturated() {
+                    break;
+                }
+            }
+            grid[Line(0)].has_styles = true;
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        assert!(grid.style_set_ref().is_saturated());
+        grid.reset_region(..);
+        grid.clear_history();
+        assert!(grid.styles_need_resync());
+
+        let resyncs_before = grid.last_reclaim_stats.resync_count;
+        let fresh_style = rgb_style(999_999);
+        let fresh_id = intern_on_grid(&mut grid, fresh_style);
+        assert_ne!(fresh_id, DEFAULT_STYLE_ID);
+        assert_eq!(grid.style_set_ref().get(fresh_id), fresh_style);
+        assert!(
+            grid.last_reclaim_stats.resync_count > resyncs_before,
+            "saturation recovery after cutoff must run a full recount"
+        );
+        assert!(!grid.styles_need_resync());
+        assert_non_visible_oracle(&grid);
+    }
+
+    #[test]
+    fn frequent_sweeps_reset_cutoff_budget_and_stay_incremental() {
+        // Test 3 (kills c2 and c3): when sweeps happen frequently (each interval
+        // visits fewer boundary cells than the recount budget), the cutoff must
+        // NEVER fire even though cumulative visits across all intervals far exceed
+        // the budget.
+        let mut grid = Grid::<Square>::new(6, 10, 50);
+        grid.set_sweep_high_water_for_test(64);
+
+        let mut next_id = 1usize;
+        for _ in 0..50 {
+            let id = intern_on_grid(&mut grid, rgb_style(next_id));
+            next_id += 1;
+            write_styled_row(&mut grid, 0, id);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        for _ in 0..30 {
+            let _ = intern_on_grid(&mut grid, rgb_style(next_id));
+            next_id += 1;
+        }
+        grid.reclaim_styles();
+        assert!(!grid.styles_need_resync());
+        let resyncs_after_init = grid.last_reclaim_stats.resync_count;
+        assert_eq!(resyncs_after_init, 1);
+
+        // Budget is 50 * 10 = 500 cells. Run 30 rounds x 10 scrolled styled rows
+        // (each round visits 20 * 10 = 200 cells < 500, total 6,000 cells >> 500).
+        for _ in 0..30 {
+            for _ in 0..10 {
+                let id = intern_on_grid(&mut grid, rgb_style(next_id));
+                next_id += 1;
+                write_styled_row(&mut grid, 0, id);
+                grid.scroll_up(&(Line(0)..Line(6)), 1);
+            }
+            grid.reclaim_styles();
+            assert!(
+                !grid.styles_need_resync(),
+                "frequent sweeps must reset cutoff counter and stay incremental"
+            );
+            assert_eq!(grid.last_reclaim_stats.resync_count, resyncs_after_init);
+            assert!(grid.last_reclaim_stats.rows_visited <= 6);
+            assert_non_visible_oracle(&grid);
+        }
+    }
+
+    #[test]
+    fn cycling_large_table_stays_untracked_after_cutoff_until_frequent_or_saturated() {
+        // Point 4 (bench-mid state machine): once the bounded-cost cutoff trips
+        // on a slow-sweep non-saturated workload, a subsequent full-recount sweep
+        // with `2 * evicted_since_last > history_size.max(screen_lines)` leaves
+        // tracking OFF (zero hook work on the next interval). Tracking re-enables
+        // when sweeps become frequent (`2 * evicted_since_last <= budget_rows`)
+        // or when saturated.
+        let mut grid = Grid::<Square>::new(6, 10, 40);
+        grid.set_sweep_high_water_for_test(64);
+
+        let mut ids = Vec::with_capacity(40);
+        for i in 1..=40 {
+            ids.push(intern_on_grid(&mut grid, rgb_style(i)));
+        }
+        // Fill 40-row scrollback so all 40 IDs stay live, and activate tracking.
+        for &id in &ids {
+            write_styled_row(&mut grid, 0, id);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        grid.reclaim_styles();
+        assert!(!grid.styles_need_resync());
+
+        // Interval 1 (slow): scroll 60 styled rows (> 40/2 = 20 -> trips cutoff,
+        // evicted_since_last = 60, 2 * 60 = 120 > 40).
+        for i in 0..60 {
+            write_styled_row(&mut grid, 0, ids[i % ids.len()]);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        assert!(grid.styles_need_resync(), "cutoff must have tripped");
+
+        // Full recount at end of slow non-saturated interval must leave tracking OFF.
+        grid.reclaim_styles();
+        assert!(
+            grid.styles_need_resync(),
+            "non-saturated sweep after cutoff with slow eviction cadence must stay untracked"
+        );
+
+        // Interval 2 (slow): 60 more scrolled styled rows must visit ZERO boundary cells.
+        let visits_before = grid.last_reclaim_stats.boundary_cells_visited;
+        for i in 0..60 {
+            write_styled_row(&mut grid, 0, ids[i % ids.len()]);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        assert_eq!(
+            grid.last_reclaim_stats.boundary_cells_visited, visits_before,
+            "untracked slow-sweep interval must visit 0 boundary cells"
+        );
+        grid.reclaim_styles();
+        assert!(
+            grid.styles_need_resync(),
+            "still slow (evicted=60) -> must still stay untracked"
+        );
+
+        // Interval 3 (frequent): only 5 evicted rows (2 * 5 = 10 <= 40) -> re-enables tracking!
+        for i in 0..5 {
+            write_styled_row(&mut grid, 0, ids[i % ids.len()]);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        grid.reclaim_styles();
+        assert!(
+            !grid.styles_need_resync(),
+            "frequent sweep interval must re-enable incremental tracking"
+        );
+        assert_non_visible_oracle(&grid);
+
+        // F9 (kills p4g): after returning to Tracking, scroll 30 UNSTYLED rows
+        // (evicted_since_last = 30 -> 2 * 30 = 60 > 40, but 0 styled boundary
+        // cells visited so cutoff does NOT trip), trigger a non-cutoff resync
+        // via resize, reclaim, and assert tracking stays enabled.
+        let visits_before_unstyled = grid.last_reclaim_stats.boundary_cells_visited;
+        for _ in 0..30 {
+            for col in 0..10 {
+                grid[Line(0)][Column(col)] = Square::from_char('u');
+            }
+            grid[Line(0)].has_styles = false;
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        assert_eq!(
+            grid.last_reclaim_stats.boundary_cells_visited, visits_before_unstyled,
+            "unstyled rows must not spend cutoff budget"
+        );
+        assert!(!grid.styles_need_resync(), "cutoff must not have tripped");
+        grid.resize(false, 6, 10);
+        assert!(
+            grid.styles_need_resync(),
+            "resize requests a non-cutoff resync"
+        );
+        grid.reclaim_styles();
+        assert!(
+            !grid.styles_need_resync(),
+            "non-cutoff resync after returning to Tracking must not leak stale cutoff_tripped"
+        );
+        assert_non_visible_oracle(&grid);
+
+        // N4: clear_history and initialize_all clear cutoff_tripped so a purged
+        // session starts clean on its next sweep, whereas resize during
+        // UntrackedAfterCutoff preserves cutoff_tripped.
+        for i in 0..60 {
+            write_styled_row(&mut grid, 0, ids[i % ids.len()]);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        assert!(grid.styles_need_resync(), "cutoff must have tripped");
+        // Resize during UntrackedAfterCutoff must NOT clear cutoff_tripped:
+        grid.resize(false, 6, 10);
+        grid.reclaim_styles();
+        assert!(
+            grid.styles_need_resync(),
+            "resize during UntrackedAfterCutoff must preserve cutoff_tripped"
+        );
+        // clear_history DOES clear cutoff_tripped:
+        grid.clear_history();
+        grid.reclaim_styles();
+        assert!(
+            !grid.styles_need_resync(),
+            "clear_history must clear cutoff_tripped so a purged session starts clean"
+        );
+        // initialize_all ALSO clears cutoff_tripped:
+        for i in 0..40 {
+            write_styled_row(&mut grid, 0, ids[i % ids.len()]);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        grid.reclaim_styles();
+        for i in 0..60 {
+            write_styled_row(&mut grid, 0, ids[i % ids.len()]);
+            grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        assert!(grid.styles_need_resync());
+        grid.initialize_all();
+        grid.reclaim_styles();
+        assert!(
+            !grid.styles_need_resync(),
+            "initialize_all must clear cutoff_tripped so a reinitialized grid starts clean"
+        );
+
+        // Interval 4 (kills p4b): trip cutoff again with slow evictions, then
+        // saturate the table (filling distinct styles without triggering an
+        // intervening sweep by keeping SWEEP_HIGH_WATER = 32_768 until saturated)
+        // and verify that saturation re-enables tracking even when
+        // `2 * evicted_since_last > budget_rows`.
+        let mut sat_grid = Grid::<Square>::new(6, 100, 700);
+        sat_grid.set_sweep_high_water_for_test(64);
+        let s_ids: Vec<StyleId> = (1..=80)
+            .map(|i| intern_on_grid(&mut sat_grid, rgb_style(i)))
+            .collect();
+        for i in 0..700 {
+            write_styled_row(&mut sat_grid, 0, s_ids[i % s_ids.len()]);
+            sat_grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        sat_grid.reclaim_styles();
+        assert!(!sat_grid.styles_need_resync());
+        // Trip cutoff with 800 scrolled rows (evicted > 700/2).
+        for i in 0..800 {
+            write_styled_row(&mut sat_grid, 0, s_ids[i % s_ids.len()]);
+            sat_grid.scroll_up(&(Line(0)..Line(6)), 1);
+        }
+        assert!(sat_grid.styles_need_resync());
+        // Raise high_water above u16::MAX so we can saturate directly without
+        // clearing cutoff_tripped via an intermediate sweep, then restore it.
+        sat_grid.set_sweep_high_water_for_test(usize::MAX);
+        for i in 81..=(u16::MAX as usize) {
+            let _ = intern_on_grid(&mut sat_grid, rgb_style(i));
+        }
+        assert!(sat_grid.style_set_ref().is_saturated());
+        sat_grid.set_sweep_high_water_for_test(32_768);
+        sat_grid.reclaim_styles();
+        assert!(
+            !sat_grid.styles_need_resync(),
+            "saturation must re-enable tracking even after cutoff with slow evictions"
+        );
+        assert_non_visible_oracle(&sat_grid);
+    }
+}
