@@ -34,6 +34,11 @@ pub trait GridSquare: Sized {
     fn carries_style(&self) -> bool {
         false
     }
+    /// Style id carried by this cell for reclamation accounting, or `None`
+    /// for the default style and bg-only cells.
+    fn style_id_for_reclaim(&self) -> Option<crate::crosswords::style::StyleId> {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +77,21 @@ pub struct Grid<T> {
     /// glued to their content even after the ring saturates.
     total_lines_scrolled: u64,
 
+    /// Set when incremental non-visible style tracking is inactive: at startup
+    /// (until the first sweep after crossing `SWEEP_HIGH_WATER`), after rare
+    /// bulk layout/history mutations (`resize`, `clear_history`,
+    /// `update_history`, `reset`, `truncate`, `initialize_all`), on a refcount
+    /// anomaly, or when boundary hook work since the last sweep exceeds one
+    /// full recount's worth (`history_size.max(screen_lines) * columns`).
+    /// Placed next to the hot scroll metadata so untracked `scroll_up` checks
+    /// it on an already-hot cache line.
+    pub(crate) styles_need_resync: bool,
+
+    /// Set when the bounded-cost cutoff stops tracking; causes subsequent
+    /// non-saturated full-recount sweeps to keep tracking off while evictions
+    /// between sweeps remain wider than half a scrollback.
+    cutoff_tripped: bool,
+
     /// Per-grid intern table for cell styles. Cells store only a `StyleId`;
     /// the actual fg/bg/underline_color/sgr-flags live here and are looked up
     /// at render/SGR-mutation time. The renderer snapshots a clone under the
@@ -96,6 +116,30 @@ pub struct Grid<T> {
     /// Output of the last tracked column reflow; `None` when tracking
     /// was off or the column count did not change.
     pub reflow_remap: Option<ReflowRemap>,
+
+    /// Styled-row cells scanned by viewport-boundary hooks since the last
+    /// `reclaim_styles`. When this would exceed one full recount's worth
+    /// (`history_size.max(screen_lines) * columns`), tracking stops
+    /// (`styles_need_resync = true`, `cutoff_tripped = true`) so idle or
+    /// slow-sweep large tables never pay unbounded per-row tracking cost.
+    boundary_cells_since_sweep: usize,
+
+    /// `total_lines_scrolled` at the last `reclaim_styles`, used to decide
+    /// whether sweeps are frequent enough to re-enable tracking after a cutoff.
+    scrolled_at_last_sweep: u64,
+
+    #[cfg(test)]
+    pub(crate) last_reclaim_stats: ReclaimStats,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReclaimStats {
+    pub(crate) rows_visited: usize,
+    pub(crate) cells_visited: usize,
+    pub(crate) boundary_cells_visited: usize,
+    pub(crate) sweep_count: usize,
+    pub(crate) resync_count: usize,
 }
 
 /// Exact row mapping recorded during a column reflow, in oldest-first
@@ -339,16 +383,147 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
             columns,
             style_set: crate::crosswords::style::StyleSet::new(),
             extras_table: ExtrasTable::new(),
+            // Start untracked until the table grows past `SWEEP_HIGH_WATER` and
+            // its first sweep runs a full recount; keeps low-colour sessions at
+            // zero per-row boundary overhead.
+            styles_need_resync: true,
+            cutoff_tripped: false,
+            boundary_cells_since_sweep: 0,
+            scrolled_at_last_sweep: 0,
+            #[cfg(test)]
+            last_reclaim_stats: ReclaimStats::default(),
+        }
+    }
+
+    /// Cost of one full recount of non-visible rows (`history_size.max(screen_lines) * columns`).
+    #[inline]
+    fn non_visible_recount_budget(&self) -> usize {
+        self.history_size()
+            .max(self.screen_lines())
+            .saturating_mul(self.columns)
+    }
+
+    /// Account for a row crossing the viewport boundary (`entering == true`
+    /// when moving into non-visible storage, `false` when rotating back into
+    /// visible storage before `Row::reset`). No-op when untracked or unstyled.
+    #[cold]
+    #[inline(never)]
+    fn track_boundary_row(&mut self, line: Line, entering: bool) {
+        if self.styles_need_resync {
+            return;
+        }
+        let row = &self.raw[line];
+        if !row.has_styles {
+            return;
+        }
+        let row_cells = row.inner.len();
+        let next_cells = self.boundary_cells_since_sweep.saturating_add(row_cells);
+        if next_cells > self.non_visible_recount_budget() {
+            self.styles_need_resync = true;
+            self.cutoff_tripped = true;
+            return;
+        }
+        self.boundary_cells_since_sweep = next_cells;
+        #[cfg(test)]
+        {
+            self.last_reclaim_stats.boundary_cells_visited += row_cells;
+        }
+        let mut run_id: StyleId = crate::crosswords::style::DEFAULT_STYLE_ID;
+        let mut run_len: u32 = 0;
+        let mut styled_cells = 0usize;
+        for sq in &row.inner {
+            if let Some(id) = sq.style_id_for_reclaim() {
+                styled_cells += 1;
+                if id == run_id {
+                    run_len += 1;
+                } else {
+                    if run_len > 0 {
+                        let ok = if entering {
+                            self.style_set.add_non_visible_refs(run_id, run_len)
+                        } else {
+                            self.style_set.sub_non_visible_refs(run_id, run_len)
+                        };
+                        if !ok {
+                            self.styles_need_resync = true;
+                            run_len = 0;
+                            break;
+                        }
+                    }
+                    run_id = id;
+                    run_len = 1;
+                }
+            }
+        }
+        if run_len > 0 {
+            let ok = if entering {
+                self.style_set.add_non_visible_refs(run_id, run_len)
+            } else {
+                self.style_set.sub_non_visible_refs(run_id, run_len)
+            };
+            if !ok {
+                self.styles_need_resync = true;
+            }
+        }
+        tracing::trace!(
+            component = "rio_vt::style",
+            direction = if entering {
+                "enter_non_visible"
+            } else {
+                "leave_non_visible"
+            },
+            styled_cells,
+            "style_boundary_row_counted"
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pre_scroll_down_track(&mut self, screen_lines: i32, positions: usize) {
+        for i in (screen_lines - positions as i32..screen_lines).map(Line::from) {
+            self.track_boundary_row(i, true);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn post_scroll_down_track(&mut self, positions: usize) {
+        for i in (0..positions as i32).map(Line::from) {
+            self.track_boundary_row(i, false);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pre_scroll_up_track(&mut self, region: &Range<Line>, positions: usize) {
+        // If `positions > region.end`, rotation crosses fixed rows or exceeds
+        // `screen_lines` and the post-rotate reset writes negative lines; fall
+        // back to a one-time full resync instead of indexing outside the region.
+        if positions > region.end.0 as usize {
+            self.styles_need_resync = true;
+            return;
+        }
+        for i in (0..positions as i32).map(Line::from) {
+            self.track_boundary_row(i, true);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn post_scroll_up_track(&mut self, region: &Range<Line>, positions: usize) {
+        for i in (region.end.0 - positions as i32..region.end.0).map(Line::from) {
+            self.track_boundary_row(i, false);
         }
     }
 
     /// Update the size of the scrollback history.
     pub fn update_history(&mut self, history_size: usize) {
+        self.styles_need_resync = true;
         let current_history_size = self.history_size();
         if current_history_size > history_size {
             let dropped = current_history_size - history_size;
             self.total_lines_scrolled += dropped as u64;
             self.raw.shrink_lines(dropped);
+            self.raw.truncate();
         }
         self.display_offset = min(self.display_offset, history_size);
         self.max_scroll_limit = history_size;
@@ -414,8 +589,16 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
                 self.raw.swap(i, i - positions as i32);
             }
 
+            if !self.styles_need_resync {
+                self.pre_scroll_down_track(screen_lines, positions);
+            }
+
             // Rotate the entire line buffer downward.
             self.raw.rotate_down(positions);
+
+            if !self.styles_need_resync {
+                self.post_scroll_down_track(positions);
+            }
 
             // Ensure all new lines are fully cleared.
             for i in (0..positions).map(Line::from) {
@@ -502,6 +685,10 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
                 self.raw.swap(i, i + positions);
             }
 
+            if !self.styles_need_resync {
+                self.pre_scroll_up_track(region, positions);
+            }
+
             // Rotate the entire line buffer upward.
             self.raw.rotate(-(positions as isize));
 
@@ -509,6 +696,10 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
             let screen_lines = self.screen_lines() as i32;
             for i in (region.end.0..screen_lines).rev().map(Line::from) {
                 self.raw.swap(i, i - positions);
+            }
+
+            if !self.styles_need_resync {
+                self.post_scroll_up_track(region, positions);
             }
         } else {
             // Rotate lines without moving anything into history.
@@ -557,6 +748,7 @@ impl<T: GridSquare + Default + PartialEq + Clone> Grid<T> {
 
     /// Completely reset the grid state.
     pub fn reset(&mut self) {
+        self.styles_need_resync = true;
         self.clear_history();
 
         self.saved_cursor = Cursor::default();
@@ -605,9 +797,13 @@ impl<T> Grid<T> {
     }
 
     pub fn clear_history(&mut self) {
-        // Explicitly purge all lines from history.
+        self.styles_need_resync = true;
+        self.cutoff_tripped = false;
+        // Explicitly purge all lines from history and move spare slots to the
+        // recycle pool so cleared rows do not keep style ids pinned at saturation.
         self.total_lines_scrolled += self.history_size() as u64;
         self.raw.shrink_lines(self.history_size());
+        self.raw.truncate();
 
         // Reset display offset.
         self.display_offset = 0;
@@ -620,6 +816,8 @@ impl<T> Grid<T> {
     where
         T: GridSquare + Clone + Default,
     {
+        self.styles_need_resync = true;
+        self.cutoff_tripped = false;
         // Remove all cached lines to clear them of any content.
         self.truncate();
 
@@ -632,6 +830,7 @@ impl<T> Grid<T> {
     #[inline]
     #[allow(unused)]
     pub fn truncate(&mut self) {
+        self.styles_need_resync = true;
         self.raw.truncate();
     }
 
@@ -869,12 +1068,15 @@ impl Grid<Square> {
         }
     }
 
-    /// Intern a style, transparently running the mark-and-sweep when the
-    /// id space is close to exhausted. Same contract as `alloc_extras`:
-    /// callers never orchestrate reclamation.
+    /// Intern a style, transparently running reclamation when due or when a
+    /// pending full resync can relieve table saturation. Same contract as
+    /// `alloc_extras`: callers never orchestrate reclamation.
     #[inline]
     fn intern_style(&mut self, style: Style) -> StyleId {
-        if self.style_set.should_sweep() {
+        if self
+            .style_set
+            .should_sweep_with_resync(self.styles_need_resync)
+        {
             self.reclaim_styles();
         }
         self.style_set.intern(style)
@@ -882,36 +1084,153 @@ impl Grid<Square> {
 
     /// Free style ids no longer referenced by any cell.
     ///
-    /// Cells are overwritten and rows drop off the scrollback ring without
-    /// freeing their style id, so a session that keeps generating novel
-    /// truecolor pairs (gradients, animations) eventually exhausts the
-    /// u16 id space. Mark every id referenced by a live row (visible +
-    /// history) or a cursor template, then free the rest for reuse.
+    /// Steady-state sweeps are incremental (`O(screen_lines * cols + candidates)`):
+    /// `StyleSet::non_visible_refs` tracks exact cell counts across scrollback
+    /// and hidden cached rows, updated when styled rows cross the viewport
+    /// boundary. A sweep marks only styled visible rows and cursor templates
+    /// into a stack-local bitset and drains `zero_candidates`. Rare bulk
+    /// mutations (`resize`, `clear_history`, `update_history`, `reset`,
+    /// `truncate`, `initialize_all`) set `styles_need_resync` so the next sweep
+    /// performs a one-time full rebuild.
     pub fn reclaim_styles(&mut self) {
-        // Id 0 (the default style) is never swept, so it needs no
-        // marking; filtering it also makes the skip contract exact: an
-        // unstyled row yields no ids at all.
-        let live = self.collect_live_ids(
-            |sq| {
-                sq.style_id_checked()
-                    .filter(|&id| id != crate::crosswords::style::DEFAULT_STYLE_ID)
-            },
-            |row| !row.has_styles,
+        self.boundary_cells_since_sweep = 0;
+        let evicted_since_last = self
+            .total_lines_scrolled
+            .saturating_sub(self.scrolled_at_last_sweep);
+        self.scrolled_at_last_sweep = self.total_lines_scrolled;
+        let style_len = self.style_set.len();
+        let mut visible_live = [0u64; ID_BITSET_WORDS];
+        let mut mark_visible = |sq: &Square| {
+            if let Some(id) = sq.style_id_for_reclaim() {
+                let idx = id as usize;
+                if idx < style_len {
+                    if let Some(word) = visible_live.get_mut(idx / 64) {
+                        *word |= 1u64 << (idx % 64);
+                    }
+                }
+            }
+        };
+
+        if self.styles_need_resync {
+            let was_saturated = self.style_set.is_saturated();
+            // On alt screen (max_scroll_limit == 0), total_lines_scrolled only
+            // advances on scroll_up, so scroll_down always re-enables and
+            // scroll_up recounts cost the same 1-screen walk (cannot stick).
+            let budget_rows = self.history_size().max(self.screen_lines()) as u64;
+            let stay_untracked = self.cutoff_tripped
+                && !was_saturated
+                && evicted_since_last.saturating_mul(2) > budget_rows;
+            self.styles_need_resync = stay_untracked;
+            if !stay_untracked {
+                self.cutoff_tripped = false;
+            }
+            self.style_set.begin_full_resync();
+
+            #[cfg(test)]
+            let mut walked_rows = 0usize;
+            let mut walked_cells = 0usize;
+            for row in self.raw.rows() {
+                if !row.has_styles {
+                    continue;
+                }
+                #[cfg(test)]
+                {
+                    walked_rows += 1;
+                }
+                walked_cells += row.inner.len();
+                for sq in &row.inner {
+                    if let Some(id) = sq.style_id_for_reclaim() {
+                        self.style_set.raw_inc_non_visible_ref(id);
+                    }
+                }
+            }
+            for line in 0..self.lines as i32 {
+                let row = &self.raw[Line(line)];
+                if !row.has_styles {
+                    continue;
+                }
+                for sq in &row.inner {
+                    if let Some(id) = sq.style_id_for_reclaim() {
+                        self.style_set.raw_dec_non_visible_ref(id);
+                    }
+                    mark_visible(sq);
+                }
+            }
+            mark_visible(&self.cursor.template);
+            mark_visible(&self.saved_cursor.template);
+
+            let min_novel = (walked_cells / 256).min(u16::MAX as usize / 4);
+            let freed = self.style_set.finish_full_resync(&visible_live, min_novel);
+            #[cfg(test)]
+            {
+                self.last_reclaim_stats.rows_visited = walked_rows;
+                self.last_reclaim_stats.cells_visited = walked_cells;
+                self.last_reclaim_stats.sweep_count += 1;
+                self.last_reclaim_stats.resync_count += 1;
+            }
+            tracing::debug!(
+                component = "rio_vt::style",
+                mode = "full_resync",
+                visible_rows_scanned = self.lines,
+                candidates_checked = 0usize,
+                freed,
+                live_styles = self.style_set.len(),
+                "style_reclaim_completed"
+            );
+            return;
+        }
+
+        let mut visible_rows_scanned = 0usize;
+        #[cfg(test)]
+        let mut visible_cells_scanned = 0usize;
+        for line in 0..self.lines as i32 {
+            let row = &self.raw[Line(line)];
+            if !row.has_styles {
+                continue;
+            }
+            visible_rows_scanned += 1;
+            #[cfg(test)]
+            {
+                visible_cells_scanned += row.inner.len();
+            }
+            for sq in &row.inner {
+                mark_visible(sq);
+            }
+        }
+        mark_visible(&self.cursor.template);
+        mark_visible(&self.saved_cursor.template);
+
+        let (candidates_checked, freed) = self.style_set.sweep_candidates(&visible_live);
+        #[cfg(test)]
+        {
+            self.last_reclaim_stats.rows_visited = visible_rows_scanned;
+            self.last_reclaim_stats.cells_visited = visible_cells_scanned;
+            self.last_reclaim_stats.sweep_count += 1;
+        }
+        tracing::debug!(
+            component = "rio_vt::style",
+            mode = "incremental",
+            visible_rows_scanned,
+            candidates_checked,
+            freed,
+            live_styles = self.style_set.len(),
+            "style_reclaim_completed"
         );
-        // Scale the post-sweep re-arm floor with the walk cost, so a big
-        // ring cannot be re-walked more than once per ~256 cells of it.
-        // Clamped well under the id space: a floor larger than the ids a
-        // sweep can recover would strand novel styles on the default
-        // fallback for the whole window. Counts styled rows only, since
-        // the walk skips the rest.
-        let walked_cells = self
-            .raw
-            .rows()
-            .filter(|row| row.has_styles)
-            .map(|row| row.inner.len())
-            .sum::<usize>();
-        let min_novel = (walked_cells / 256).min(u16::MAX as usize / 4);
-        self.style_set.sweep_unmarked(&live, min_novel);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn styles_need_resync(&self) -> bool {
+        self.styles_need_resync
+    }
+
+    #[cfg(test)]
+    pub(crate) fn style_set_ref(&self) -> &crate::crosswords::style::StyleSet {
+        &self.style_set
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sweep_high_water_for_test(&mut self, high_water: usize) {
+        self.style_set.set_sweep_high_water_for_test(high_water);
     }
 
     /// Build a "blank cell with this bg color" using the default style for
@@ -988,6 +1307,14 @@ impl<T> Index<Line> for Grid<T> {
     }
 }
 
+/// Mutable row indexing by logical line.
+///
+/// **Non-visible cell style immutability invariant:** Callers that obtain a
+/// `&mut Row<T>` for a non-visible line (`index < Line(0)`) must never mutate
+/// any cell's `style_id` or `content_tag` in place (only row metadata such as
+/// `Row::dirty` or non-style cell bits such as `Wide::Narrow` on a seam).
+/// `StyleSet::non_visible_refs` relies on this invariant to avoid resyncing on
+/// scrolled-back rendering/damage passes.
 impl<T> IndexMut<Line> for Grid<T> {
     #[inline]
     fn index_mut(&mut self, index: Line) -> &mut Row<T> {
