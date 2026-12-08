@@ -14255,4 +14255,577 @@ mod tests {
             assert_eq!(cw.grid[Line(0)][Column(4)].c(), 'd');
         }
     }
+
+    mod incremental_style_reclamation_crosswords_tests {
+        use super::*;
+        use crate::config::colors::{AnsiColor, ColorRgb};
+        use crate::crosswords::grid::Scroll;
+        use crate::crosswords::style::{Style, StyleFlags, StyleId};
+        use crate::event::TerminalDamage;
+        use crate::selection::SelectionRange;
+        use rustc_hash::FxHashMap;
+
+        fn make_cw(
+            cols: usize,
+            lines: usize,
+            history: usize,
+        ) -> Crosswords<VoidListener> {
+            Crosswords::new(
+                CrosswordsSize::new(cols, lines),
+                CursorShape::Block,
+                VoidListener {},
+                crate::event::WindowId::from(0),
+                0,
+                history,
+            )
+        }
+
+        fn rgb_style(n: usize) -> Style {
+            let mut flags = StyleFlags::empty();
+            if n & 1 != 0 {
+                flags.insert(StyleFlags::BOLD);
+            }
+            if n & 2 != 0 {
+                flags.insert(StyleFlags::ITALIC);
+            }
+            Style {
+                fg: AnsiColor::Spec(ColorRgb {
+                    r: ((n * 37) & 0xFF) as u8,
+                    g: ((n * 73) & 0xFF) as u8,
+                    b: ((n * 113) & 0xFF) as u8,
+                }),
+                bg: AnsiColor::Named(NamedColor::Background),
+                underline_color: None,
+                flags,
+            }
+        }
+
+        fn verify_grid_non_visible_oracle(grid: &Grid<Square>) {
+            let set = grid.style_set_ref();
+            assert_eq!(set.non_visible_refs_len(), set.len());
+            let mut expected = vec![0u32; set.len()];
+            for row in grid.raw.rows() {
+                for sq in &row.inner {
+                    if let Some(id) = sq.style_id_for_reclaim() {
+                        assert!(
+                            row.has_styles,
+                            "row with !has_styles still carries styled cell id {id}"
+                        );
+                        assert!(
+                            !set.is_tombstoned(id),
+                            "live cell references tombstoned style id {id}"
+                        );
+                        expected[id as usize] += 1;
+                    }
+                }
+            }
+            for line in 0..grid.screen_lines() as i32 {
+                let row = &grid.raw[Line(line)];
+                for sq in &row.inner {
+                    if let Some(id) = sq.style_id_for_reclaim() {
+                        assert!(
+                            row.has_styles,
+                            "visible row {line} with !has_styles still carries styled cell id {id}"
+                        );
+                        expected[id as usize] -= 1;
+                    }
+                }
+            }
+            for (id, &exp) in expected.iter().enumerate() {
+                assert_eq!(
+                    set.non_visible_refcount(id as StyleId),
+                    exp,
+                    "oracle mismatch for style id {id}"
+                );
+            }
+        }
+
+        #[test]
+        fn scrolled_back_snapshot_and_streaming_keeps_sweep_incremental() {
+            let mut cw = make_cw(20, 6, 200);
+            cw.grid.set_sweep_high_water_for_test(1);
+            cw.grid.reclaim_styles();
+            let resyncs_before = cw.grid.last_reclaim_stats.resync_count;
+            for i in 1..=50 {
+                cw.grid.set_template_style(rgb_style(i));
+                for ch in "hello world!".chars() {
+                    cw.input(ch);
+                }
+                cw.linefeed();
+                cw.carriage_return();
+            }
+            // Scroll back into history while streaming continues.
+            cw.scroll_display(Scroll::Delta(20));
+            assert!(cw.grid.display_offset() > 0);
+
+            let mut snap_rows = Vec::new();
+            let mut snap_styles = Vec::new();
+            let mut snap_extras = FxHashMap::default();
+            for i in 51..=80 {
+                cw.grid.set_template_style(rgb_style(i));
+                for ch in "streaming...".chars() {
+                    cw.input(ch);
+                }
+                cw.linefeed();
+                cw.carriage_return();
+                // Trigger negative-line mutable accesses via snapshot_visible and damage_range_rows.
+                cw.snapshot_visible(
+                    &TerminalDamage::Full,
+                    &mut snap_rows,
+                    &mut snap_styles,
+                    &mut snap_extras,
+                );
+                let off = cw.grid.display_offset() as i32;
+                let range = SelectionRange::new(
+                    Pos::new(Line(-off), Column(0)),
+                    Pos::new(Line(-off + 2), Column(5)),
+                    false,
+                );
+                cw.damage_range_rows(&range);
+            }
+
+            assert!(
+                !cw.grid.styles_need_resync(),
+                "scrolled-back snapshot/damage must not set styles_need_resync"
+            );
+            cw.grid.reclaim_styles();
+            assert!(
+                cw.grid.last_reclaim_stats.rows_visited <= cw.grid.screen_lines(),
+                "rows_visited={} exceeded screen_lines={}",
+                cw.grid.last_reclaim_stats.rows_visited,
+                cw.grid.screen_lines()
+            );
+            assert_eq!(cw.grid.last_reclaim_stats.resync_count, resyncs_before);
+            verify_grid_non_visible_oracle(&cw.grid);
+        }
+
+        #[test]
+        fn wide_char_seam_overwrite_on_line_zero_keeps_sweep_incremental() {
+            // Width 5: 4 ASCII chars + 1 wide char forces a LeadingSpacer at col 4
+            // and the wide char onto the next row.
+            let mut cw = make_cw(5, 3, 50);
+            cw.grid.set_sweep_high_water_for_test(1);
+            cw.grid.reclaim_styles();
+            let resyncs_before = cw.grid.last_reclaim_stats.resync_count;
+            for i in 1..=6 {
+                cw.grid.set_template_style(rgb_style(i));
+                for ch in "abcd".chars() {
+                    cw.input(ch);
+                }
+                cw.input('中');
+                cw.linefeed();
+                cw.carriage_return();
+            }
+            // Position cursor at (Line(0), Column(0)) where Line(-1)[last] has LeadingSpacer.
+            cw.goto(Line(0), Column(0));
+            cw.grid.set_template_style(rgb_style(99));
+            cw.input('Z');
+
+            assert!(
+                !cw.grid.styles_need_resync(),
+                "wide-char seam overwrite must not set styles_need_resync"
+            );
+            cw.grid.reclaim_styles();
+            assert!(
+                cw.grid.last_reclaim_stats.rows_visited <= cw.grid.screen_lines(),
+                "rows_visited={} exceeded screen_lines={}",
+                cw.grid.last_reclaim_stats.rows_visited,
+                cw.grid.screen_lines()
+            );
+            assert_eq!(cw.grid.last_reclaim_stats.resync_count, resyncs_before);
+            verify_grid_non_visible_oracle(&cw.grid);
+        }
+
+        struct XorShift64(u64);
+
+        impl XorShift64 {
+            fn next(&mut self) -> u64 {
+                let mut x = self.0;
+                x ^= x >> 12;
+                x ^= x << 25;
+                x ^= x >> 27;
+                self.0 = x;
+                x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+            }
+
+            fn range(&mut self, bound: usize) -> usize {
+                (self.next() as usize) % bound
+            }
+        }
+
+        fn assert_resolved_styles_match(
+            actual: &Crosswords<VoidListener>,
+            oracle: &Crosswords<VoidListener>,
+            step: usize,
+        ) {
+            assert_eq!(
+                actual.grid.screen_lines(),
+                oracle.grid.screen_lines(),
+                "step {step}: screen_lines"
+            );
+            assert_eq!(
+                actual.grid.history_size(),
+                oracle.grid.history_size(),
+                "step {step}: history_size"
+            );
+            let hist = actual.grid.history_size() as i32;
+            let lines = actual.grid.screen_lines() as i32;
+            for line in -hist..lines {
+                let row_a = &actual.grid[Line(line)];
+                let row_o = &oracle.grid[Line(line)];
+                assert_eq!(row_a.len(), row_o.len(), "step {step} line {line}: len");
+                for col in 0..row_a.len() {
+                    let sq_a = row_a[Column(col)];
+                    let sq_o = row_o[Column(col)];
+                    assert_eq!(
+                        actual.grid.style_of(&sq_a),
+                        oracle.grid.style_of(&sq_o),
+                        "step {step} line {line} col {col}: resolved style mismatch"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn incremental_style_reclamation_matches_oracle_across_randomized_ops() {
+            // >= 10,000 total steps across scrollback limits 0, 10 (non-multiple of 1000),
+            // and 10,000. Compare resolved cell styles against a non-sweeping shadow
+            // Crosswords on every step, and compare non_visible_refs against the full-ring
+            // oracle whenever no resync is pending.
+            let configs: [(usize, usize); 3] = [(0, 3_500), (10, 3_500), (10_000, 3_500)];
+            let mut rng = XorShift64(0x9E37_79B9_7F4A_7C15);
+
+            for (history_limit, steps) in configs {
+                let mut cw = make_cw(10, 6, history_limit);
+                let mut shadow = make_cw(10, 6, history_limit);
+                // Regime 2 (always tracking): activate incremental tracking up front.
+                cw.grid.set_sweep_high_water_for_test(1);
+                cw.inactive_grid.set_sweep_high_water_for_test(1);
+                cw.grid.reclaim_styles();
+                cw.inactive_grid.reclaim_styles();
+
+                for step in 0..steps {
+                    let op = rng.range(100);
+                    match op {
+                        // Styled/unstyled ASCII print (25% reuse existing/restored cursor template, F5)
+                        0..=29 => {
+                            if rng.range(4) != 0 {
+                                let style = if rng.range(4) == 0 {
+                                    Style::default()
+                                } else {
+                                    rgb_style(rng.range(400) + 1)
+                                };
+                                cw.grid.set_template_style(style);
+                                shadow.grid.set_template_style(style);
+                            }
+                            let ch = (b'a' + (rng.range(26) as u8)) as char;
+                            cw.input(ch);
+                            shadow.input(ch);
+                        }
+                        // Wide char print (including at line seams)
+                        30..=44 => {
+                            let style = rgb_style(rng.range(400) + 1);
+                            cw.grid.set_template_style(style);
+                            shadow.grid.set_template_style(style);
+                            cw.input('中');
+                            shadow.input('中');
+                        }
+                        // Linefeed / CR
+                        45..=54 => {
+                            cw.linefeed();
+                            cw.carriage_return();
+                            shadow.linefeed();
+                            shadow.carriage_return();
+                        }
+                        // Scroll up / down (full or sub-region)
+                        55..=64 => {
+                            let lines = cw.grid.screen_lines() as i32;
+                            if lines >= 2 {
+                                let start = rng.range((lines - 1) as usize) as i32;
+                                let end = start
+                                    + 1
+                                    + rng.range((lines - start) as usize) as i32;
+                                let pos = 1 + rng.range((end - start) as usize);
+                                let region = Line(start)..Line(end);
+                                if rng.range(2) == 0 {
+                                    cw.grid.scroll_up(&region, pos);
+                                    shadow.grid.scroll_up(&region, pos);
+                                } else {
+                                    cw.grid.scroll_down(&region, pos);
+                                    shadow.grid.scroll_down(&region, pos);
+                                }
+                            }
+                        }
+                        // Resize (reflow true via Crosswords::resize, reflow false via alt-screen/grid)
+                        65..=69 => {
+                            let new_lines = 3 + rng.range(6);
+                            let new_cols = 4 + rng.range(10);
+                            cw.resize(CrosswordsSize::new(new_cols, new_lines));
+                            shadow.resize(CrosswordsSize::new(new_cols, new_lines));
+                        }
+                        // Clear screen / clear history / update history
+                        70..=75 => match rng.range(3) {
+                            0 => {
+                                cw.clear_screen(ClearMode::All);
+                                shadow.clear_screen(ClearMode::All);
+                            }
+                            1 => {
+                                cw.grid.clear_history();
+                                shadow.grid.clear_history();
+                            }
+                            _ => {
+                                let new_hist = if history_limit == 0 {
+                                    0
+                                } else {
+                                    rng.range(history_limit.min(50) + 1)
+                                };
+                                cw.grid.update_history(new_hist);
+                                shadow.grid.update_history(new_hist);
+                            }
+                        },
+                        // Swap alt screen
+                        76..=79 => {
+                            cw.swap_alt();
+                            shadow.swap_alt();
+                        }
+                        // Save / restore cursor (ESC 7 / 8)
+                        80..=84 => {
+                            if rng.range(2) == 0 {
+                                cw.save_cursor_position();
+                                shadow.save_cursor_position();
+                            } else {
+                                cw.restore_cursor_position();
+                                shadow.restore_cursor_position();
+                            }
+                        }
+                        // Scroll display + snapshot_visible + damage_range_rows
+                        85..=91 => {
+                            let delta = (rng.range(9) as i32) - 4;
+                            cw.scroll_display(Scroll::Delta(delta));
+                            shadow.scroll_display(Scroll::Delta(delta));
+                            let mut snap_rows = Vec::new();
+                            let mut snap_styles = Vec::new();
+                            let mut snap_extras = FxHashMap::default();
+                            cw.snapshot_visible(
+                                &TerminalDamage::Full,
+                                &mut snap_rows,
+                                &mut snap_styles,
+                                &mut snap_extras,
+                            );
+                            let off = cw.grid.display_offset() as i32;
+                            let range = SelectionRange::new(
+                                Pos::new(Line(-off), Column(0)),
+                                Pos::new(Line(0), Column(0)),
+                                false,
+                            );
+                            cw.damage_range_rows(&range);
+                        }
+                        // BCE (F7): coloured-background erase (EL / ED) writes
+                        // BgPalette / BgRgb cells onto rows that may have `has_styles`.
+                        92..=95 => {
+                            let bg_style = if rng.range(2) == 0 {
+                                Style {
+                                    bg: AnsiColor::Indexed(1 + (rng.range(16) as u8)),
+                                    ..Style::default()
+                                }
+                            } else {
+                                Style {
+                                    bg: AnsiColor::Spec(
+                                        crate::config::colors::ColorRgb {
+                                            r: 1 + (rng.range(16) as u8),
+                                            g: 0,
+                                            b: 20,
+                                        },
+                                    ),
+                                    ..Style::default()
+                                }
+                            };
+                            cw.grid.set_template_style(bg_style);
+                            shadow.grid.set_template_style(bg_style);
+                            if rng.range(2) == 0 {
+                                cw.clear_line(LineClearMode::Right);
+                                shadow.clear_line(LineClearMode::Right);
+                            } else {
+                                cw.clear_screen(ClearMode::Below);
+                                shadow.clear_screen(ClearMode::Below);
+                            }
+                        }
+                        // Trigger reclamation on cw (shadow never sweeps so it keeps exact styles)
+                        _ => {
+                            cw.grid.reclaim_styles();
+                        }
+                    }
+
+                    // Compare resolved cell styles on EVERY step.
+                    assert_resolved_styles_match(&cw, &shadow, step);
+
+                    // Compare non_visible_refs against full-ring oracle only when no resync is pending.
+                    if !cw.grid.styles_need_resync() {
+                        verify_grid_non_visible_oracle(&cw.grid);
+                    }
+                    if !cw.inactive_grid.styles_need_resync() {
+                        verify_grid_non_visible_oracle(&cw.inactive_grid);
+                    }
+                }
+            }
+
+            // High-water configuration (F5): cross SWEEP_HIGH_WATER (32,768) so
+            // automatic should_sweep() triggers run during randomized operations.
+            let mut cw = make_cw(12, 6, 200);
+            let mut shadow = make_cw(12, 6, 200);
+            let mut next_rgb = 1usize;
+            let mut saw_auto_sweep = false;
+            for step in 0..38_000usize {
+                let s = Style {
+                    fg: AnsiColor::Spec(ColorRgb {
+                        r: (next_rgb & 0xFF) as u8,
+                        g: ((next_rgb >> 8) & 0xFF) as u8,
+                        b: ((next_rgb >> 16) & 0xFF) as u8,
+                    }),
+                    ..Style::default()
+                };
+                next_rgb += 1;
+                cw.grid.set_template_style(s);
+                shadow.grid.set_template_style(s);
+                let ch = (b'a' + (step % 26) as u8) as char;
+                cw.input(ch);
+                shadow.input(ch);
+                if step % 11 == 0 {
+                    cw.linefeed();
+                    cw.carriage_return();
+                    shadow.linefeed();
+                    shadow.carriage_return();
+                }
+                if cw.grid.last_reclaim_stats.sweep_count > 0 {
+                    saw_auto_sweep = true;
+                }
+                if step % 500 == 0 || step == 37_999 {
+                    assert_resolved_styles_match(&cw, &shadow, step);
+                    if !cw.grid.styles_need_resync() {
+                        verify_grid_non_visible_oracle(&cw.grid);
+                    }
+                }
+            }
+            assert!(
+                saw_auto_sweep,
+                "high-water randomized phase must trigger at least one automatic sweep"
+            );
+
+            // Regime 1 (never tracking): default thresholds (32,768 / 16,384) with
+            // <= 400 styles must visit 0 boundary cells and match shadow styles.
+            let mut cw_never = make_cw(10, 6, 50);
+            let mut sh_never = make_cw(10, 6, 50);
+            for step in 0..1_000usize {
+                let s = rgb_style((step % 20) + 1);
+                cw_never.grid.set_template_style(s);
+                sh_never.grid.set_template_style(s);
+                cw_never.input('a');
+                sh_never.input('a');
+                if step % 7 == 0 {
+                    cw_never.linefeed();
+                    cw_never.carriage_return();
+                    sh_never.linefeed();
+                    sh_never.carriage_return();
+                }
+                assert_eq!(cw_never.grid.last_reclaim_stats.boundary_cells_visited, 0);
+                if step % 50 == 0 || step == 999 {
+                    assert_resolved_styles_match(&cw_never, &sh_never, step);
+                }
+            }
+
+            // Regime 3 (crossing back and forth): lowered thresholds (64 / 32)
+            // alternating colour bursts with clear_history/reset so tracking turns
+            // ON, drops OFF, and restarts multiple times.
+            let mut cw_cross = make_cw(10, 6, 40);
+            let mut sh_cross = make_cw(10, 6, 40);
+            cw_cross.grid.set_sweep_high_water_for_test(64);
+            cw_cross.inactive_grid.set_sweep_high_water_for_test(64);
+            let mut saw_tracking_on = false;
+            let mut saw_tracking_off_after_on = false;
+            let mut c_id = 1usize;
+            for cycle in 0..4usize {
+                for step in 0..90usize {
+                    let s = rgb_style(c_id);
+                    c_id += 1;
+                    cw_cross.grid.set_template_style(s);
+                    sh_cross.grid.set_template_style(s);
+                    cw_cross.input((b'a' + (step % 26) as u8) as char);
+                    sh_cross.input((b'a' + (step % 26) as u8) as char);
+                    if step % 9 == 0 {
+                        cw_cross.linefeed();
+                        cw_cross.carriage_return();
+                        sh_cross.linefeed();
+                        sh_cross.carriage_return();
+                    }
+                }
+                cw_cross.grid.reclaim_styles();
+                if !cw_cross.grid.styles_need_resync() {
+                    saw_tracking_on = true;
+                    verify_grid_non_visible_oracle(&cw_cross.grid);
+                }
+                assert_resolved_styles_match(&cw_cross, &sh_cross, cycle * 2);
+
+                cw_cross.clear_screen(ClearMode::All);
+                sh_cross.clear_screen(ClearMode::All);
+                cw_cross.grid.clear_history();
+                sh_cross.grid.clear_history();
+                cw_cross.grid.set_template_style(Style::default());
+                sh_cross.grid.set_template_style(Style::default());
+                cw_cross.grid.sync_template_style();
+                sh_cross.grid.sync_template_style();
+                if saw_tracking_on && cw_cross.grid.styles_need_resync() {
+                    saw_tracking_off_after_on = true;
+                }
+                assert_resolved_styles_match(&cw_cross, &sh_cross, cycle * 2 + 1);
+            }
+            assert!(saw_tracking_on, "crossing regime must turn tracking ON");
+            assert!(
+                saw_tracking_off_after_on,
+                "crossing regime must turn tracking OFF after dropping below low_water"
+            );
+
+            // Regime 4 (crossing the bounded-cost cutoff repeatedly): alternate
+            // long styled scrolls (no sweeps -> trips cutoff) with sweeps that
+            // restart tracking, verifying resolved styles and oracle throughout.
+            let mut cw_cut = make_cw(10, 6, 20);
+            let mut sh_cut = make_cw(10, 6, 20);
+            cw_cut.grid.set_sweep_high_water_for_test(64);
+            let mut cut_trips = 0usize;
+            for cycle in 0..4usize {
+                // Reclaim: if the previous cycle tripped cutoff with > budget_rows/2
+                // evictions, the first sweep stays untracked; a second sweep with 0
+                // evictions re-enables tracking.
+                cw_cut.grid.reclaim_styles();
+                if cycle > 0 {
+                    assert!(
+                        cw_cut.grid.styles_need_resync(),
+                        "slow post-cutoff sweep must stay untracked"
+                    );
+                    cw_cut.grid.reclaim_styles();
+                }
+                assert!(!cw_cut.grid.styles_need_resync());
+                verify_grid_non_visible_oracle(&cw_cut.grid);
+                // Scroll 40 styled lines (> 20 non-visible rows budget) without sweeps.
+                for row in 0..40usize {
+                    let s = rgb_style(((cycle * 7 + row) % 16) + 1);
+                    cw_cut.grid.set_template_style(s);
+                    sh_cut.grid.set_template_style(s);
+                    cw_cut.input('x');
+                    sh_cut.input('x');
+                    cw_cut.linefeed();
+                    cw_cut.carriage_return();
+                    sh_cut.linefeed();
+                    sh_cut.carriage_return();
+                }
+                if cw_cut.grid.styles_need_resync() {
+                    cut_trips += 1;
+                }
+                assert_resolved_styles_match(&cw_cut, &sh_cut, cycle);
+            }
+            assert_eq!(
+                cut_trips, 4,
+                "cutoff regime must trip the bounded-cost cutoff on every cycle"
+            );
+        }
+    }
 }

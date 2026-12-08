@@ -521,6 +521,11 @@ impl GridSquare for Square {
     }
 
     #[inline]
+    fn style_id_for_reclaim(&self) -> Option<StyleId> {
+        self.style_id_checked().filter(|&id| id != DEFAULT_STYLE_ID)
+    }
+
+    #[inline]
     fn is_empty(&self) -> bool {
         if self.0 == 0 {
             return true;

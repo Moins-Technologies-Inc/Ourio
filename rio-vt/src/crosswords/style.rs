@@ -170,6 +170,19 @@ pub struct StyleSet {
     /// are used up, instead of stranding novel styles on the default
     /// fallback for the remainder of a fixed cadence.
     novel_needed: usize,
+    /// Per-id count of cells in non-visible rows (scrollback + hidden cache)
+    /// referencing this style (bits 0..30), plus `CANDIDATE_BIT` (bit 31)
+    /// indicating membership in `zero_candidates`. Always parallel to `styles`.
+    non_visible_refs: Vec<u32>,
+    /// Style ids whose non-visible refcount is (or was recently) zero and
+    /// may be reclaimable if also absent from visible rows and cursor templates.
+    /// Deduplicated via `CANDIDATE_BIT`, so `len() <= u16::MAX`.
+    zero_candidates: Vec<StyleId>,
+    /// Count of `dec_non_visible_ref` transitions from non-zero to 0 since the
+    /// last sweep. Drives timely saturation recovery when styled rows evict.
+    evicted_zero_candidates: usize,
+    #[cfg(test)]
+    sweep_high_water: usize,
 }
 
 const MEMO_BITS: u32 = 10;
@@ -180,19 +193,26 @@ const MEMO_SLOTS: usize = 1 << MEMO_BITS;
 /// stale memo candidate verifies against it and misses.
 const TOMBSTONE_KEY: u128 = 1 << 127;
 
-/// Lower bound for the novel-intern count between sweeps. The mark
-/// walks every cell of the ring's styled rows (`Row::has_styles`), so
-/// a style-heavy scrollback can still mean a large walk per sweep; the
-/// floor bounds how often a near-fruitless sweep can recur. Counting
+/// Lower bound for the novel-intern count between sweeps. Counting
 /// misses that failed at the id cap keeps sweeps, and therefore
 /// recovery, coming even while interns fall back to the default style.
 const SWEEP_MIN_NOVEL: usize = 4096;
 
 /// No sweep runs while the table is smaller than this, no matter the
-/// cadence: sessions with modest style sets never pay the ring walk,
+/// cadence: sessions with modest style sets never pay the sweep,
 /// and after a spike the trailing-tombstone truncation can drop the
 /// table back below it.
 const SWEEP_HIGH_WATER: usize = 32768;
+
+/// Number of non-visible-refcount-to-zero eviction transitions that triggers
+/// a sweep when the table is saturated at `u16::MAX`.
+const EVICTED_SWEEP_THRESHOLD: usize = 256;
+
+/// Bit 31 of `non_visible_refs[id]`: set while `id` is queued in `zero_candidates`.
+const CANDIDATE_BIT: u32 = 1 << 31;
+
+/// Bits 0..30 of `non_visible_refs[id]`: exact cell count across non-visible rows.
+const REFCOUNT_MASK: u32 = 0x7FFF_FFFF;
 
 /// Pack a style into a unique `u128`: 32 bits per color (tag + payload),
 /// 32 for the optional underline color, the flag bits on top. Injective,
@@ -250,6 +270,11 @@ impl StyleSet {
             free: Vec::new(),
             novel_since_sweep: 0,
             novel_needed: SWEEP_MIN_NOVEL,
+            non_visible_refs: vec![0],
+            zero_candidates: Vec::new(),
+            evicted_zero_candidates: 0,
+            #[cfg(test)]
+            sweep_high_water: SWEEP_HIGH_WATER,
         }
     }
 
@@ -304,21 +329,34 @@ impl StyleSet {
         self.novel_since_sweep += 1;
         let id = match self.free.pop() {
             Some(id) => {
-                self.styles[id as usize] = style;
-                self.packed[id as usize] = key;
+                let idx = id as usize;
+                if let Some(slot) = self.styles.get_mut(idx) {
+                    *slot = style;
+                }
+                if let Some(slot) = self.packed.get_mut(idx) {
+                    *slot = key;
+                }
+                if let Some(slot) = self.non_visible_refs.get_mut(idx) {
+                    *slot = CANDIDATE_BIT;
+                }
+                self.zero_candidates.push(id);
                 id
             }
             None => {
                 if self.styles.len() >= u16::MAX as usize {
                     tracing::warn!(
-                        "StyleSet hit u16::MAX styles ({}); falling back to default",
-                        self.styles.len()
+                        component = "rio_vt::style",
+                        live_styles = self.styles.len(),
+                        free_count = self.free.len(),
+                        "style_set_saturated"
                     );
                     return DEFAULT_STYLE_ID;
                 }
                 let id = self.styles.len() as StyleId;
                 self.styles.push(style);
                 self.packed.push(key);
+                self.non_visible_refs.push(CANDIDATE_BIT);
+                self.zero_candidates.push(id);
                 id
             }
         };
@@ -326,24 +364,273 @@ impl StyleSet {
         id
     }
 
-    /// Whether the caller should run a mark-and-sweep before the next
-    /// intern: enough novel interns since the last sweep, freed ids ran
-    /// out, and the table is past the high-water mark. The re-armed
-    /// `novel_needed` floor keeps a sweep that frees nothing (every id
-    /// genuinely live) from re-triggering on the very next intern; at
-    /// full id-cap saturation the pressure escape retries on the
-    /// smaller fixed floor instead, so a large scaled floor cannot
-    /// stretch the window where novel styles fall back to the default.
+    #[inline(always)]
+    pub(crate) fn sweep_high_water(&self) -> usize {
+        #[cfg(test)]
+        {
+            self.sweep_high_water
+        }
+        #[cfg(not(test))]
+        {
+            SWEEP_HIGH_WATER
+        }
+    }
+
+    /// Whether the caller should run a reclamation sweep before the next
+    /// intern: freed ids ran out, the table is past the high-water mark,
+    /// and either enough novel interns arrived or (at saturation) enough
+    /// non-visible styles dropped to zero refs.
     #[inline]
     pub fn should_sweep(&self) -> bool {
-        if !self.free.is_empty() {
+        self.should_sweep_with_resync(false)
+    }
+
+    /// Like [`Self::should_sweep`], also triggering immediately when saturated
+    /// and a full resync is pending (e.g. after `clear_history` or shrinking
+    /// `update_history`). Putting both checks behind the single high-water
+    /// guard keeps the common below-threshold `intern_style` path identical to
+    /// a single `should_sweep` check.
+    #[inline]
+    pub(crate) fn should_sweep_with_resync(&self, resync_pending: bool) -> bool {
+        if !self.free.is_empty() || self.styles.len() < self.sweep_high_water() {
             return false;
         }
-        let under_pressure = self.styles.len() >= u16::MAX as usize
-            && self.novel_since_sweep >= SWEEP_MIN_NOVEL;
-        under_pressure
-            || (self.novel_since_sweep >= self.novel_needed
-                && self.styles.len() >= SWEEP_HIGH_WATER)
+        if self.styles.len() >= u16::MAX as usize {
+            return resync_pending
+                || self.novel_since_sweep >= SWEEP_MIN_NOVEL
+                || self.evicted_zero_candidates >= EVICTED_SWEEP_THRESHOLD;
+        }
+        self.novel_since_sweep >= self.novel_needed
+    }
+
+    /// Whether the table is at its `u16::MAX` id cap with no free slots.
+    #[inline]
+    pub(crate) fn is_saturated(&self) -> bool {
+        self.free.is_empty() && self.styles.len() >= u16::MAX as usize
+    }
+
+    /// Add `delta` to the non-visible cell refcount for `id`. Returns `false`
+    /// if an overflow or out-of-range id was detected (caller triggers resync).
+    #[inline]
+    pub(crate) fn add_non_visible_refs(&mut self, id: StyleId, delta: u32) -> bool {
+        if id == DEFAULT_STYLE_ID || delta == 0 {
+            return true;
+        }
+        let Some(slot) = self.non_visible_refs.get_mut(id as usize) else {
+            debug_assert!(false, "non_visible_refs out of bounds on inc: id={id}");
+            tracing::error!(
+                component = "rio_vt::style",
+                style_id = id,
+                kind = "overflow",
+                "style_refcount_anomaly_resync"
+            );
+            return false;
+        };
+        let count = *slot & REFCOUNT_MASK;
+        let Some(new_count) = count.checked_add(delta).filter(|&n| n <= REFCOUNT_MASK)
+        else {
+            debug_assert!(false, "non_visible_refs overflow: id={id} delta={delta}");
+            tracing::error!(
+                component = "rio_vt::style",
+                style_id = id,
+                kind = "overflow",
+                "style_refcount_anomaly_resync"
+            );
+            return false;
+        };
+        *slot = (*slot & CANDIDATE_BIT) | new_count;
+        true
+    }
+
+    /// Subtract `delta` from the non-visible cell refcount for `id`. Returns
+    /// `false` if an underflow or out-of-range id was detected (caller triggers resync).
+    #[inline]
+    pub(crate) fn sub_non_visible_refs(&mut self, id: StyleId, delta: u32) -> bool {
+        if id == DEFAULT_STYLE_ID || delta == 0 {
+            return true;
+        }
+        let Some(slot) = self.non_visible_refs.get_mut(id as usize) else {
+            debug_assert!(false, "non_visible_refs out of bounds on dec: id={id}");
+            tracing::error!(
+                component = "rio_vt::style",
+                style_id = id,
+                kind = "underflow",
+                "style_refcount_anomaly_resync"
+            );
+            return false;
+        };
+        let count = *slot & REFCOUNT_MASK;
+        let Some(new_count) = count.checked_sub(delta) else {
+            debug_assert!(false, "non_visible_refs underflow: id={id} delta={delta}");
+            tracing::error!(
+                component = "rio_vt::style",
+                style_id = id,
+                kind = "underflow",
+                "style_refcount_anomaly_resync"
+            );
+            return false;
+        };
+        if new_count == 0 {
+            self.evicted_zero_candidates += 1;
+            if (*slot & CANDIDATE_BIT) == 0 {
+                *slot = CANDIDATE_BIT;
+                self.zero_candidates.push(id);
+            } else {
+                *slot = CANDIDATE_BIT;
+            }
+        } else {
+            *slot = (*slot & CANDIDATE_BIT) | new_count;
+        }
+        true
+    }
+
+    /// Increment the non-visible cell refcount for `id` by 1.
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn inc_non_visible_ref(&mut self, id: StyleId) -> bool {
+        self.add_non_visible_refs(id, 1)
+    }
+
+    /// Incremental sweep over `zero_candidates`: free every candidate whose
+    /// non-visible refcount is zero and whose bit is unset in `visible_live`.
+    /// Returns `(candidates_checked, freed)`.
+    pub(crate) fn sweep_candidates(&mut self, visible_live: &[u64]) -> (usize, usize) {
+        self.novel_since_sweep = 0;
+        self.evicted_zero_candidates = 0;
+        let mut cands = std::mem::take(&mut self.zero_candidates);
+        let candidates_checked = cands.len();
+        let mut freed = 0usize;
+        let styles_len = self.styles.len();
+
+        cands.retain(|&id| {
+            let idx = id as usize;
+            if idx == 0 || idx >= styles_len {
+                return false;
+            }
+            let Some(&key) = self.packed.get(idx) else {
+                return false;
+            };
+            let Some(ref_slot) = self.non_visible_refs.get_mut(idx) else {
+                return false;
+            };
+            let count = *ref_slot & REFCOUNT_MASK;
+            if key == TOMBSTONE_KEY || count > 0 {
+                *ref_slot = count;
+                return false;
+            }
+            let is_visible = visible_live
+                .get(idx / 64)
+                .is_some_and(|&word| word & (1u64 << (idx % 64)) != 0);
+            if is_visible {
+                return true;
+            }
+            *ref_slot = 0;
+            self.lookup.remove(&key);
+            if let Some(p) = self.packed.get_mut(idx) {
+                *p = TOMBSTONE_KEY;
+            }
+            if let Some(s) = self.styles.get_mut(idx) {
+                *s = Style::default();
+            }
+            self.free.push(id);
+            freed += 1;
+            false
+        });
+        self.zero_candidates = cands;
+        self.novel_needed = freed.max(SWEEP_MIN_NOVEL);
+        self.truncate_trailing_tombstones(freed > 0);
+        (candidates_checked, freed)
+    }
+
+    /// Prepare for a full resync rebuild of `non_visible_refs` and `zero_candidates`.
+    pub(crate) fn begin_full_resync(&mut self) {
+        self.non_visible_refs.fill(0);
+        self.zero_candidates.clear();
+        self.evicted_zero_candidates = 0;
+    }
+
+    /// Raw non-visible count increment used exclusively during full resync.
+    #[inline]
+    pub(crate) fn raw_inc_non_visible_ref(&mut self, id: StyleId) {
+        if id == DEFAULT_STYLE_ID {
+            return;
+        }
+        if let Some(slot) = self.non_visible_refs.get_mut(id as usize) {
+            *slot = slot.saturating_add(1).min(REFCOUNT_MASK);
+        }
+    }
+
+    /// Raw non-visible count decrement used exclusively during full resync.
+    #[inline]
+    pub(crate) fn raw_dec_non_visible_ref(&mut self, id: StyleId) {
+        if id == DEFAULT_STYLE_ID {
+            return;
+        }
+        if let Some(slot) = self.non_visible_refs.get_mut(id as usize) {
+            debug_assert!(*slot > 0, "full resync underflow on style id {id}");
+            *slot = slot.saturating_sub(1);
+        }
+    }
+
+    /// Finish a full resync: free unmarked zero-ref slots, enqueue live
+    /// zero-ref slots once with `CANDIDATE_BIT`, and truncate trailing tombstones.
+    pub(crate) fn finish_full_resync(
+        &mut self,
+        visible_live: &[u64],
+        min_novel: usize,
+    ) -> usize {
+        let mut freed = 0usize;
+        for id in 1..self.styles.len() {
+            let Some(&key) = self.packed.get(id) else {
+                break;
+            };
+            if key == TOMBSTONE_KEY {
+                if let Some(slot) = self.non_visible_refs.get_mut(id) {
+                    *slot = 0;
+                }
+                continue;
+            }
+            let count = self.non_visible_refs.get(id).copied().unwrap_or(0);
+            if count == 0 {
+                let is_visible = visible_live
+                    .get(id / 64)
+                    .is_some_and(|&word| word & (1u64 << (id % 64)) != 0);
+                if !is_visible {
+                    self.lookup.remove(&key);
+                    if let Some(p) = self.packed.get_mut(id) {
+                        *p = TOMBSTONE_KEY;
+                    }
+                    if let Some(s) = self.styles.get_mut(id) {
+                        *s = Style::default();
+                    }
+                    self.free.push(id as StyleId);
+                    freed += 1;
+                } else {
+                    if let Some(slot) = self.non_visible_refs.get_mut(id) {
+                        *slot = CANDIDATE_BIT;
+                    }
+                    self.zero_candidates.push(id as StyleId);
+                }
+            }
+        }
+        self.truncate_trailing_tombstones(freed > 0);
+        self.novel_since_sweep = 0;
+        self.evicted_zero_candidates = 0;
+        self.novel_needed = freed.max(min_novel).max(SWEEP_MIN_NOVEL);
+        freed
+    }
+
+    fn truncate_trailing_tombstones(&mut self, scrub_lists: bool) {
+        while self.styles.len() > 1 && self.packed.last() == Some(&TOMBSTONE_KEY) {
+            self.styles.pop();
+            self.packed.pop();
+            self.non_visible_refs.pop();
+        }
+        if scrub_lists {
+            let len = self.styles.len();
+            self.free.retain(|&id| (id as usize) < len);
+            self.zero_candidates.retain(|&id| (id as usize) < len);
+        }
     }
 
     /// Free every non-default id whose bit is unset in `live`, making it
@@ -355,18 +642,31 @@ impl StyleSet {
     /// than garbage.
     pub fn sweep_unmarked(&mut self, live: &[u64], min_novel: usize) {
         self.novel_since_sweep = 0;
+        self.evicted_zero_candidates = 0;
         let mut freed = 0usize;
         for id in 1..self.styles.len() {
-            if live[id / 64] & (1 << (id % 64)) != 0 {
+            if live
+                .get(id / 64)
+                .is_some_and(|&word| word & (1u64 << (id % 64)) != 0)
+            {
                 continue;
             }
-            let key = self.packed[id];
+            let Some(&key) = self.packed.get(id) else {
+                break;
+            };
             if key == TOMBSTONE_KEY {
                 continue;
             }
             self.lookup.remove(&key);
-            self.packed[id] = TOMBSTONE_KEY;
-            self.styles[id] = Style::default();
+            if let Some(p) = self.packed.get_mut(id) {
+                *p = TOMBSTONE_KEY;
+            }
+            if let Some(s) = self.styles.get_mut(id) {
+                *s = Style::default();
+            }
+            if let Some(r) = self.non_visible_refs.get_mut(id) {
+                *r = 0;
+            }
             self.free.push(id as StyleId);
             freed += 1;
         }
@@ -375,14 +675,18 @@ impl StyleSet {
         // permanently inflate every later table copy. Ids past the new
         // length resolve through `get`'s default fallback, and a stale
         // memo candidate past the length fails the `packed.get` verify.
-        // Trailing tombstones can only be this sweep's own frees (each
-        // sweep truncates all of them), so `freed > 0` covers the pops.
-        while self.styles.len() > 1 && *self.packed.last().unwrap() == TOMBSTONE_KEY {
+        while self.styles.len() > 1 && self.packed.last() == Some(&TOMBSTONE_KEY) {
             self.styles.pop();
             self.packed.pop();
+            self.non_visible_refs.pop();
         }
         if freed > 0 {
-            self.free.retain(|&id| (id as usize) < self.styles.len());
+            let len = self.styles.len();
+            self.free.retain(|&id| (id as usize) < len);
+            self.zero_candidates.retain(|&id| {
+                let idx = id as usize;
+                idx < len && self.packed.get(idx) != Some(&TOMBSTONE_KEY)
+            });
         }
     }
 
@@ -400,6 +704,45 @@ impl StyleSet {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.styles.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn non_visible_refcount(&self, id: StyleId) -> u32 {
+        self.non_visible_refs
+            .get(id as usize)
+            .map_or(0, |&v| v & REFCOUNT_MASK)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn non_visible_refs_len(&self) -> usize {
+        self.non_visible_refs.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zero_candidates(&self) -> &[StyleId] {
+        &self.zero_candidates
+    }
+
+    #[cfg(test)]
+    pub(crate) fn evicted_zero_candidates(&self) -> usize {
+        self.evicted_zero_candidates
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_candidate_bit(&self, id: StyleId) -> bool {
+        self.non_visible_refs
+            .get(id as usize)
+            .is_some_and(|&v| (v & CANDIDATE_BIT) != 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_tombstoned(&self, id: StyleId) -> bool {
+        self.packed.get(id as usize) == Some(&TOMBSTONE_KEY)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sweep_high_water_for_test(&mut self, high_water: usize) {
+        self.sweep_high_water = high_water;
     }
 }
 
@@ -575,5 +918,70 @@ mod tests {
         };
         assert_ne!(set.intern(red), set.intern(blue));
         assert_eq!(set.len(), 3);
+    }
+
+    #[test]
+    fn sweep_unmarked_keeps_non_visible_refs_and_candidates_in_sync() {
+        let mut set = StyleSet::new();
+        assert_eq!(set.non_visible_refs_len(), set.len());
+
+        let red = Style {
+            fg: AnsiColor::Named(NamedColor::Red),
+            ..Style::default()
+        };
+        let blue = Style {
+            fg: AnsiColor::Named(NamedColor::Blue),
+            ..Style::default()
+        };
+        let green = Style {
+            fg: AnsiColor::Named(NamedColor::Green),
+            ..Style::default()
+        };
+        // Blue is interior (1), red stays live (2), green is trailing (3).
+        let blue_id = set.intern(blue);
+        let red_id = set.intern(red);
+        let green_id = set.intern(green);
+        assert_eq!(set.non_visible_refs_len(), set.len());
+
+        // Give blue and red non-zero non-visible refcounts before sweeping so
+        // checking `non_visible_refcount(blue_id) == 0` after sweep is non-vacuous (F3).
+        assert!(set.inc_non_visible_ref(blue_id));
+        assert!(set.inc_non_visible_ref(red_id));
+        assert_eq!(set.non_visible_refcount(blue_id), 1);
+        assert_eq!(set.non_visible_refcount(red_id), 1);
+
+        // Keep only red live; blue (interior) and green (trailing) are swept.
+        let mut live = vec![0u64; crate::crosswords::grid::ID_BITSET_WORDS];
+        live[red_id as usize / 64] |= 1u64 << (red_id % 64);
+        set.sweep_unmarked(&live, 0);
+
+        // Trailing tombstone (green) truncated; non_visible_refs matches styles.len().
+        assert_eq!(set.len(), 3);
+        assert_eq!(set.non_visible_refs_len(), set.len());
+        // Interior freed slot (blue) has count zeroed and candidate bit cleared;
+        // surviving live slot (red) retains its non-visible refcount.
+        assert_eq!(set.non_visible_refcount(blue_id), 0);
+        assert_eq!(set.non_visible_refcount(red_id), 1);
+        assert!(!set.has_candidate_bit(blue_id));
+        assert!(!set.zero_candidates().contains(&blue_id));
+        assert!(!set.zero_candidates().contains(&green_id));
+        assert_eq!(set.evicted_zero_candidates(), 0);
+
+        // Reusing blue's slot via intern re-arms it cleanly without duplicating candidates.
+        let yellow = Style {
+            fg: AnsiColor::Named(NamedColor::Yellow),
+            ..Style::default()
+        };
+        let reused = set.intern(yellow);
+        assert_eq!(reused, blue_id);
+        assert_eq!(set.non_visible_refs_len(), set.len());
+        assert_eq!(set.non_visible_refcount(reused), 0);
+        assert!(set.has_candidate_bit(reused));
+        let occurrences = set
+            .zero_candidates()
+            .iter()
+            .filter(|&&id| id == reused)
+            .count();
+        assert_eq!(occurrences, 1);
     }
 }
