@@ -224,6 +224,11 @@ fn active_modal_rects(
         let (x, y, w, h) = history_palette_rect(logical_w, logical_h);
         rects.push((x - 1.0, y - 1.0, w + 2.0, h + 2.0));
     }
+    if host.is_settings_panel_open() {
+        rects.push(crate::ourio::render_settings::settings_panel_modal_rect(
+            logical_w, logical_h,
+        ));
+    }
     if let Some(notice) = host.settings_notice() {
         let shown = fit_notice(notice, settings_notice_capacity(logical_w));
         rects.push(settings_notice_rect(
@@ -233,6 +238,15 @@ fn active_modal_rects(
         ));
     }
     rects
+}
+
+#[cfg(test)]
+pub(crate) fn active_modal_rects_for_test(
+    host: &OurioFrontendHost,
+    logical_w: f32,
+    logical_h: f32,
+) -> Vec<(f32, f32, f32, f32)> {
+    active_modal_rects(host, logical_w, logical_h)
 }
 
 /// Paint Ourio's active `RenderFrame` surface and/or workspace/overview/history
@@ -271,6 +285,9 @@ pub fn paint_ourio_overlay(
     paint_workspace_sidebar(sugarloaf, host, logical_w, logical_h);
     paint_workspace_overview(sugarloaf, host, logical_w, logical_h);
     paint_history_palette(sugarloaf, host, logical_w, logical_h);
+    crate::ourio::render_settings::paint_settings_panel(
+        sugarloaf, host, logical_w, logical_h,
+    );
     paint_settings_notice(sugarloaf, host, logical_w, logical_h);
 }
 

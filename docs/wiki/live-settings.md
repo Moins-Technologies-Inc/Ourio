@@ -1,8 +1,8 @@
 # Live settings (`OUR-037`)
 
-Status: Slice A (watched file, live reload, start-up precedence) and Slice B (the `ourio settings` CLI and safe `rustix` write path) are implemented. Slice C (the in-terminal panel) is not built yet.
+Status: Slice A (watched file, live reload, start-up precedence), Slice B (the `ourio settings` CLI and safe `rustix` write path), and Slice C (the in-terminal Sugarloaf live settings panel) are implemented.
 
-Decisions: `E598`–`E603`, `E615`, `E616`, `E637`–`E645`, `OD-B1`–`OD-B3` (summarised in [../ourio/DECISIONS.md](../ourio/DECISIONS.md), section 3).
+Decisions: `E598`–`E603`, `E615`, `E616`, `E637`–`E650`, `OD-B1`–`OD-B3`, `OD-C1`–`OD-C2` (summarised in [../ourio/DECISIONS.md](../ourio/DECISIONS.md), section 3).
 
 ## The file
 
@@ -146,8 +146,36 @@ Saving `settings.toml` or `stack.toml` (in place or by an atomic rename), or cha
 - **Reads (`fs_guard.rs`):** The directory is opened with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`, the file is opened through that directory descriptor with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, and every check (regular file, owner against `rustix::process::geteuid()`, directory mode `mode & 0o022 == 0`, size cap) is taken on `fstat` of the open descriptors. A trailing `/` or `/.` on the directory path is removed before the open. The read never asks for more than 256 KiB + 1 byte. Readers take no lock. Symlinked ancestors above `$XDG_CONFIG_HOME/ourio` (for example a symlinked `~/.config`) remain accepted (`E639`).
 - **Writes (`fs_write.rs`, `store_write.rs`):** On first write, `$XDG_CONFIG_HOME/ourio` is auto-created with mode `0700` (`OD-B2`, symlink-guarded on the final component; existing foreign-owned or group/world-writable directories are refused with `settings_path_owner_or_mode`). Writers acquire an exclusive advisory lock (`std::fs::File::lock`) on `.settings.toml.lock` (`0600`, `O_NOFOLLOW`), mutate `settings.toml` in place with `toml_edit::DocumentMut`, write a unique `0600` temp file (`O_CREAT | O_EXCL | O_NOFOLLOW`) guarded by `std::mem::DropGuard` for unlink-on-error, `sync_all()` the temp file, `rustix::fs::renameat` over `settings.toml`, and `fsync` the parent directory.
 
+## The in-terminal live settings panel (Slice C)
+
+When the Ourio stack is active (not `--plain` or `PlainFallback`), press `Ctrl+Shift+,` (matched on both logical `,` / `<` and physical `KeyCode::Comma`) to open or close the Sugarloaf modal settings overlay (`OD-C2` / `E650`). In `--plain`, `Ctrl+Shift+,` is ignored by Ourio and keeps Rio's original behaviour.
+
+### Keyboard-first workflow (`OD-C1` / `E649`)
+
+While the panel is open, keyboard input is routed into the panel, mouse clicks and wheel events are swallowed so nothing leaks to the terminal PTY, and IME commits route into the active text input (`FilterInput` or `InlineValueEdit`).
+
+| Mode / Shortcut | Effect |
+|---|---|
+| `Ctrl+Shift+,` | Open or close the settings panel. |
+| `Tab` / `Shift+Tab` | Switch between the 8 sections (`Stack`, `UI`, `Zellij`, `Atuin`, `Automation`, `OuroWarden`, `Recording`, `Links`). |
+| `Up`/`Down` or `k`/`j` | Move selection through the visible settings (`PageUp`/`PageDown`/`Home`/`End` jump). |
+| `/` | Enter `FilterInput` mode to filter all 52 keys by key path, description, or section; `Enter`/`Esc` returns to `Browse`. |
+| `Enter` / `Space` | Toggle booleans, cycle enum variants, or open `InlineValueEdit` for integer/string/list keys. |
+| `r` / `Backspace` | Stage `unset` (reset to lower layer or built-in default) for the selected key. |
+| `Ctrl+S` | Validate and commit staged edits atomically via `SettingsStore::apply_batch`. |
+| `o` | Close the Ourio panel first and open Rio's `$XDG_CONFIG_HOME/rio/config.toml` in `$EDITOR`. |
+| `Esc` | Cancel inline edit / confirmation prompt, or close the panel and discard unsaved drafts. |
+
+### Confirmation, credentials, and external reloads
+
+- **Elevated confirmation (`OD-S5 A`):** Pressing `Ctrl+S` when any staged edit moves an `Elevated` key off its safe default or introduces a new `SecurityNotice` (including `atuin.update_check = true`) opens the `ConfirmElevated` modal (`y`/`Enter` confirms and writes; `n`/`Esc` cancels without losing staged edits).
+- **Read-only credentials (`E615`):** `terminal.ourio.atuin.sync_token` is displayed as `<redacted>` with a `[RO]` badge and cannot be edited or written from the panel (or exposed in AccessKit accessibility nodes).
+- **External `settings.toml` reload while open (`OD-C1`):** If `settings.toml` reloads externally while the panel is clean (no staged edits), displayed values refresh silently. If staged edits exist, local drafts are preserved and a non-blocking banner (`External settings.toml change detected; staged edits preserved`) is shown.
+- **Commit errors:** Validation, symlink (`UnsafePath`), or permission (`OwnerOrMode`) errors display a redacted message inside the panel without discarding staged edits.
+
 ## Where the code is
 
-- `ourio/ourio-settings-adapter/src/store.rs`, `fs_guard.rs`, `fs_write.rs`, `value_parse.rs`, `store_write.rs`: guarded `rustix` read/write, layering, typed value parsing, comment-preserving atomic writes, and reload outcome.
-- `ourio/ourio-host/src/settings_apply.rs`: live application to the host runtime.
-- `frontends/rioterm/src/ourio/settings_cli.rs`, `startup.rs`, `watcher.rs`, `settings_live.rs`, `settings_notice.rs`: headless `ourio settings` CLI, start-up precedence, directory watch, reload pipeline, and the notice line.
+- `ourio/ourio-settings-adapter/src/store.rs`, `fs_guard.rs`, `fs_write.rs`, `value_parse.rs`, `store_write.rs`: guarded `rustix` read/write, layering, typed value parsing, comment-preserving atomic writes, in-memory batch preview, and reload outcome.
+- `ourio/ourio-host/src/settings_apply.rs`, `settings_panel.rs`, `settings_panel_types.rs`: live application to the host runtime and renderer-agnostic settings panel state machine.
+- `ourio/ourio-a11y-keymap/src/a11y/settings.rs`: AccessKit `SettingsDialog`, `SettingsSectionTab`, `SettingsFilterInput`, and `SettingsItem` nodes with sensitive redaction.
+- `frontends/rioterm/src/ourio/settings_cli.rs`, `startup.rs`, `watcher.rs`, `settings_live.rs`, `settings_notice.rs`, `panel_input.rs`, `render_settings.rs`: headless `ourio settings` CLI, start-up precedence, directory watch, reload pipeline, notice line, and Sugarloaf settings panel.

@@ -28,6 +28,7 @@ use crate::HostError;
 use crate::renderframe_bridge::{
     RenderFrameHostBridge, RoutedKeyInput, RoutedMouseInput, SugarloafDrawList,
 };
+use crate::settings_panel::SettingsPanelState;
 use crate::transport::RenderFrameTransportHandle;
 use crate::workspace_host::WorkspaceHostController;
 
@@ -78,6 +79,7 @@ pub(crate) struct ActiveHostState {
     widgets_config: WidgetsConfig,
     pub(crate) deep_link_policy: DeepLinkPolicy,
     settings_notice: Option<String>,
+    pub(crate) settings_panel: SettingsPanelState,
 }
 
 impl ActiveHostState {
@@ -178,6 +180,8 @@ impl OurioHostRuntime {
             let pane_transitions =
                 PaneTransitionEngine::new(AnimationConfig::default()).ok();
             let quake = QuakeController::new(QuakeConfig::default()).ok();
+            let resolved_settings = settings.unwrap_or_default();
+            let settings_panel = SettingsPanelState::new(&resolved_settings);
             let mut active = Box::new(ActiveHostState {
                 renderframe: RenderFrameHostBridge::new(80, 24),
                 transport: None,
@@ -187,13 +191,14 @@ impl OurioHostRuntime {
                 theme_palette: OurioThemePalette::moinstech_dark(),
                 pane_transitions,
                 a11y_builder: A11yTreeBuilder::new(),
-                settings: settings.unwrap_or_default(),
+                settings: resolved_settings,
                 tray: TrayController::new(NoopSniTransport),
                 quake,
                 runner: OuroSearchProvider::new(RunnerPrivacyConfig::default()),
                 widgets_config: WidgetsConfig::default(),
                 deep_link_policy: DeepLinkPolicy::default(),
                 settings_notice: None,
+                settings_panel,
             });
             crate::settings_apply::apply_wired_keys(&mut active);
             HostState::Active(active)
@@ -452,8 +457,40 @@ impl OurioHostRuntime {
             .is_some_and(|a| a.workspace.is_history_palette_open())
     }
 
+    /// Toggle the in-terminal live settings panel; returns `false` in plain mode.
+    pub fn toggle_settings_panel(&mut self) -> bool {
+        let Some(active) = self.active_mut() else {
+            return false;
+        };
+        let open = active.settings_panel.toggle(&active.settings);
+        tracing::debug!(
+            component = "settings-panel",
+            open,
+            "ourio_settings_panel_toggled"
+        );
+        open
+    }
+
+    /// Return `true` when the in-terminal live settings panel modal overlay is open.
+    #[must_use]
+    pub fn is_settings_panel_open(&self) -> bool {
+        self.active().is_some_and(|a| a.settings_panel.is_open())
+    }
+
+    /// Return a shared reference to [`SettingsPanelState`] when active.
+    #[must_use]
+    pub fn settings_panel(&self) -> Option<&SettingsPanelState> {
+        self.active().map(|a| &a.settings_panel)
+    }
+
+    /// Return a mutable reference to [`SettingsPanelState`] when active.
+    pub fn settings_panel_mut(&mut self) -> Option<&mut SettingsPanelState> {
+        self.active_mut().map(|a| &mut a.settings_panel)
+    }
+
     /// Return `true` if any Ourio visual layer (RenderFrame surface, sidebar,
-    /// overview, history palette, or settings notice) should be painted this frame.
+    /// overview, history palette, settings panel, or settings notice) should be
+    /// painted this frame.
     #[must_use]
     pub fn has_visual_overlay(&self) -> bool {
         let Some(active) = self.active() else {
@@ -466,6 +503,7 @@ impl OurioHostRuntime {
             || active.workspace.sidebar_mode() != SidebarMode::Hidden
             || active.workspace.is_overview_open()
             || active.workspace.is_history_palette_open()
+            || active.settings_panel.is_open()
             || active.settings_notice.is_some()
     }
 

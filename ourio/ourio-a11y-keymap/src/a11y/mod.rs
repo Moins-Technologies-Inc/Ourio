@@ -2,17 +2,26 @@
 
 mod actions;
 mod sanitize;
+mod settings;
 mod validate;
 
 pub use actions::{A11yActionEvent, A11yActionSink, A11yStateProvider, AtSpiAdapter};
-pub use sanitize::{MAX_LABEL_CHARS, MAX_PANE_TEXT_CHARS, sanitize_label, sanitize_pane_text};
+pub use sanitize::{
+    MAX_LABEL_CHARS, MAX_PANE_TEXT_CHARS, sanitize_label, sanitize_pane_text,
+};
+pub use settings::{
+    SettingsDialogNode, SettingsItemNode, SettingsSectionTabNode, redacted_item_value,
+};
 pub use validate::{TreeValidationError, validate_full_tree_update};
 
-use accesskit::{Action, ActionRequest, Node, NodeId, Role, Toggled, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{
+    Action, ActionRequest, Node, NodeId, Role, Toggled, TreeId, TreeInfo, TreeUpdate,
+};
 use actions::{NodeTarget, translate_action_request};
 use std::collections::{BTreeMap, BTreeSet};
 
-const LOCAL_ID_MASK: u64 = (1_u64 << 60) - 1;
+const TAG_SHIFT: u32 = 59;
+const LOCAL_ID_MASK: u64 = (1_u64 << TAG_SHIFT) - 1;
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
@@ -118,6 +127,14 @@ pub enum FocusTarget {
     HistorySearch,
     /// Focus is on a specific history palette entry by ID.
     HistoryItem(u64),
+    /// Focus is on a settings panel section tab by index.
+    SettingsSectionTab(usize),
+    /// Focus is on the settings panel filter input.
+    SettingsFilterInput,
+    /// Focus is on a specific settings panel item by ID.
+    SettingsItem(u64),
+    /// Focus is on the elevated-change confirmation modal inside the settings panel.
+    SettingsConfirmDialog,
 }
 
 /// Complete accessibility snapshot input for one Ourio window.
@@ -133,6 +150,8 @@ pub struct WindowState {
     pub controls: Vec<ControlNode>,
     /// Optional command history palette overlay.
     pub history_palette: Option<HistoryPaletteNode>,
+    /// Optional in-terminal live settings panel overlay.
+    pub settings_panel: Option<SettingsDialogNode>,
     /// Current keyboard focus target.
     pub focus: FocusTarget,
 }
@@ -164,6 +183,14 @@ pub enum NodeKind {
     HistoryList,
     /// Individual history palette result item.
     HistoryItem,
+    /// In-terminal live settings dialog container.
+    SettingsDialog,
+    /// Settings panel section tab.
+    SettingsSectionTab,
+    /// Settings panel filter input.
+    SettingsFilterInput,
+    /// Individual setting row in the settings panel.
+    SettingsItem,
 }
 
 impl NodeKind {
@@ -181,13 +208,17 @@ impl NodeKind {
             Self::HistorySearchInput => 10,
             Self::HistoryList => 11,
             Self::HistoryItem => 12,
+            Self::SettingsDialog => 13,
+            Self::SettingsSectionTab => 14,
+            Self::SettingsFilterInput => 15,
+            Self::SettingsItem => 16,
         }
     }
 }
 
 /// Allocate a deterministic, non-zero `NodeId` for a `(NodeKind, local_id)` pair.
 ///
-/// The top 4 bits carry a non-zero `NodeKind` namespace tag (`1..=12`), ensuring the
+/// The top 5 bits carry a non-zero `NodeKind` namespace tag (`1..=16`), ensuring the
 /// returned `NodeId` is never `0` and never collides across different node kinds.
 ///
 /// # Example
@@ -201,12 +232,12 @@ impl NodeKind {
 /// ```
 #[must_use]
 pub fn node_id_for(kind: NodeKind, local_id: u64) -> NodeId {
-    NodeId((kind.tag() << 60) | (local_id & LOCAL_ID_MASK))
+    NodeId((kind.tag() << TAG_SHIFT) | (local_id & LOCAL_ID_MASK))
 }
 
 /// Allocate a deterministic, non-zero `NodeId` scoped by a hierarchical path.
 ///
-/// Uses 64-bit FNV-1a over `path` combined with the 4-bit `NodeKind` namespace tag so
+/// Uses 64-bit FNV-1a over `path` combined with the 5-bit `NodeKind` namespace tag so
 /// identical local IDs in different workspaces, tabs, or positions map to distinct `NodeId`s.
 ///
 /// # Example
@@ -227,7 +258,7 @@ pub fn node_id_for_path(kind: NodeKind, path: &[u64]) -> NodeId {
             hash = hash.wrapping_mul(FNV_PRIME);
         }
     }
-    NodeId((kind.tag() << 60) | (hash & LOCAL_ID_MASK))
+    NodeId((kind.tag() << TAG_SHIFT) | (hash & LOCAL_ID_MASK))
 }
 
 struct NodeIdAllocator {
@@ -252,7 +283,7 @@ impl NodeIdAllocator {
 
     fn insert_unique(&mut self, kind: NodeKind, mut payload: u64) -> NodeId {
         loop {
-            let candidate = NodeId((kind.tag() << 60) | (payload & LOCAL_ID_MASK));
+            let candidate = NodeId((kind.tag() << TAG_SHIFT) | (payload & LOCAL_ID_MASK));
             if self.used.insert(candidate) {
                 return candidate;
             }
@@ -422,7 +453,8 @@ fn build_snapshot(state: &WindowState) -> Snapshot {
         ws_node.add_action(Action::Focus);
 
         if !ws.tabs.is_empty() {
-            let tablist_id = alloc.alloc_path(NodeKind::TabList, &[state.id, ws_idx_u64, ws.id]);
+            let tablist_id =
+                alloc.alloc_path(NodeKind::TabList, &[state.id, ws_idx_u64, ws.id]);
             let mut tab_ids = Vec::with_capacity(ws.tabs.len());
             for (tab_idx, tab) in ws.tabs.iter().enumerate() {
                 let tab_idx_u64 = tab_idx as u64;
@@ -438,7 +470,8 @@ fn build_snapshot(state: &WindowState) -> Snapshot {
                     },
                 );
                 if state.focus == FocusTarget::Tab(tab.id) {
-                    let prio = u8::from(ws.is_selected) * 2 + u8::from(tab.is_selected) + 1;
+                    let prio =
+                        u8::from(ws.is_selected) * 2 + u8::from(tab.is_selected) + 1;
                     record_focus(prio, tab_id);
                 }
 
@@ -472,7 +505,8 @@ fn build_snapshot(state: &WindowState) -> Snapshot {
                         },
                     );
                     if state.focus == FocusTarget::Pane(pane.id) {
-                        let prio = u8::from(ws.is_selected) * 2 + u8::from(tab.is_selected) + 1;
+                        let prio =
+                            u8::from(ws.is_selected) * 2 + u8::from(tab.is_selected) + 1;
                         record_focus(prio, pane_id);
                     }
 
@@ -515,8 +549,8 @@ fn build_snapshot(state: &WindowState) -> Snapshot {
         let region_id = alloc.alloc_local(NodeKind::ControlsRegion, state.id);
         let mut ctrl_ids = Vec::with_capacity(state.controls.len());
         for (ctrl_idx, ctrl) in state.controls.iter().enumerate() {
-            let ctrl_id =
-                alloc.alloc_path(NodeKind::Control, &[state.id, ctrl_idx as u64, ctrl.id]);
+            let ctrl_id = alloc
+                .alloc_path(NodeKind::Control, &[state.id, ctrl_idx as u64, ctrl.id]);
             targets.insert(
                 ctrl_id,
                 NodeTarget::Control {
@@ -573,8 +607,8 @@ fn build_snapshot(state: &WindowState) -> Snapshot {
 
         let mut item_ids = Vec::with_capacity(palette.items.len());
         for (item_idx, item) in palette.items.iter().enumerate() {
-            let item_id =
-                alloc.alloc_path(NodeKind::HistoryItem, &[state.id, item_idx as u64, item.id]);
+            let item_id = alloc
+                .alloc_path(NodeKind::HistoryItem, &[state.id, item_idx as u64, item.id]);
             targets.insert(item_id, NodeTarget::HistoryItem { item_id: item.id });
             if state.focus == FocusTarget::HistoryItem(item.id) {
                 record_focus(2, item_id);
@@ -602,6 +636,19 @@ fn build_snapshot(state: &WindowState) -> Snapshot {
         dialog_node.set_children(vec![search_id, list_id]);
         nodes.insert(dialog_id, dialog_node);
         root_children.push(dialog_id);
+    }
+
+    // Optional in-terminal live settings panel dialog
+    if let Some(dialog) = state.settings_panel.as_ref() {
+        settings::append_settings_dialog(
+            state.id,
+            dialog,
+            state.focus,
+            &mut alloc,
+            &mut nodes,
+            &mut root_children,
+            &mut record_focus,
+        );
     }
 
     let mut root_node = Node::new(Role::Window);

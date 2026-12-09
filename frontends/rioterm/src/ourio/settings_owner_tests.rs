@@ -35,7 +35,16 @@ fn text(host: &OurioFrontendHost) -> String {
 }
 
 fn press(host: &mut OurioFrontendHost, key: Key) -> bool {
-    host.handle_key(ElementState::Pressed, &key, ModifiersState::empty())
+    let no_phys = rio_window::keyboard::PhysicalKey::Unidentified(
+        rio_window::keyboard::NativeKeyCode::Unidentified,
+    );
+    host.handle_key(
+        ElementState::Pressed,
+        &key,
+        no_phys,
+        ModifiersState::empty(),
+    )
+    .is_consumed()
 }
 
 // Q1 ------------------------------------------------------------------
@@ -145,11 +154,17 @@ fn a_key_press_dismisses_the_line_and_the_key_is_not_swallowed() {
     assert!(host.runtime().has_visual_overlay());
 
     // A key release does nothing.
-    assert!(!host.handle_key(
-        ElementState::Released,
-        &Key::Character("a".into()),
-        ModifiersState::empty(),
-    ));
+    let no_phys = rio_window::keyboard::PhysicalKey::Unidentified(
+        rio_window::keyboard::NativeKeyCode::Unidentified,
+    );
+    assert!(!host
+        .handle_key(
+            ElementState::Released,
+            &Key::Character("a".into()),
+            no_phys,
+            ModifiersState::empty(),
+        )
+        .is_consumed());
     assert_eq!(text(&host), ELEVATED_1);
     assert_eq!(host.drain_live_frames(), 0);
 
@@ -226,8 +241,17 @@ fn a_shortcut_or_an_overlay_key_dismisses_too_and_keeps_its_own_effect() {
     cfg.write("settings.toml", OSC52);
     let mut host = started_host(&cfg);
     let chord = ModifiersState::CONTROL | ModifiersState::SHIFT;
+    let no_phys = rio_window::keyboard::PhysicalKey::Unidentified(
+        rio_window::keyboard::NativeKeyCode::Unidentified,
+    );
     assert!(
-        host.handle_key(ElementState::Pressed, &Key::Character("B".into()), chord),
+        host.handle_key(
+            ElementState::Pressed,
+            &Key::Character("B".into()),
+            no_phys,
+            chord,
+        )
+        .is_consumed(),
         "the sidebar shortcut is still consumed"
     );
     assert_eq!(text(&host), "<none>");

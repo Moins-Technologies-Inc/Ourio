@@ -33,6 +33,7 @@
 //!     }],
 //!     controls: Vec::new(),
 //!     history_palette: None,
+//!     settings_panel: None,
 //!     focus: FocusTarget::Pane(1000),
 //! };
 //!

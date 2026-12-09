@@ -83,6 +83,7 @@ impl OurioHostRuntime {
         let changes = diff_settings(&active.settings, &next);
         active.settings = next;
         apply_wired_keys(active);
+        active.settings_panel.on_external_reload(&active.settings);
 
         for change in &changes {
             tracing::trace!(

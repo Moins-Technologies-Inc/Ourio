@@ -84,6 +84,7 @@ pub enum TreeValidationError {
 ///     workspaces: Vec::new(),
 ///     controls: Vec::new(),
 ///     history_palette: None,
+///     settings_panel: None,
 ///     focus: FocusTarget::Window,
 /// };
 /// let update = A11yTreeBuilder::new().build_full_update(&state);

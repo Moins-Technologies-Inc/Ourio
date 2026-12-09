@@ -223,8 +223,23 @@ pub(crate) fn setting_values_equal(
 }
 
 /// Extracts a sanitized, export-safe [`SettingValue`] for `key` from `settings`.
+///
+/// Sensitive values are returned as [`SettingValue::Redacted`] when set, and
+/// personal home paths are rewritten to `~`.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_settings_adapter::{OurioSettings, SettingValue, extract_setting_value};
+///
+/// let settings = OurioSettings::default();
+/// assert_eq!(
+///     extract_setting_value(&settings, "terminal.ourio.ui.sidebar_width_px"),
+///     Some(SettingValue::Integer(220))
+/// );
+/// ```
 #[must_use]
-pub(crate) fn extract_setting_value(
+pub fn extract_setting_value(
     settings: &OurioSettings,
     key: &str,
 ) -> Option<SettingValue> {
