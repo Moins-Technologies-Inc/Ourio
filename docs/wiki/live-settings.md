@@ -28,6 +28,7 @@ The default expanded sidebar width is 220 px, the width Ourio used before this f
 
 | Subcommand | Purpose |
 |---|---|
+| `ourio settings` / `ourio settings tui` | Launch the interactive responsive 2-pane terminal settings TUI when stdin and stdout are TTYs (exits `2` without touching terminal state when non-interactive). |
 | `ourio settings get <key> [--json]` | Print the resolved effective value (redacting sensitive values and personal home paths). |
 | `ourio settings set <key> <value> [--confirm-elevated] [--dry-run] [--json]` | Update `<key>` in `settings.toml` while preserving comments, blank lines, and ordering. |
 | `ourio settings unset <key> [--confirm-elevated] [--dry-run] [--json]` | Remove `<key>` from `settings.toml` so lower layers or built-in defaults apply. |
@@ -173,9 +174,14 @@ While the panel is open, keyboard input is routed into the panel, mouse clicks a
 - **External `settings.toml` reload while open (`OD-C1`):** If `settings.toml` reloads externally while the panel is clean (no staged edits), displayed values refresh silently. If staged edits exist, local drafts are preserved and a non-blocking banner (`External settings.toml change detected; staged edits preserved`) is shown.
 - **Commit errors:** Validation, symlink (`UnsafePath`), or permission (`OwnerOrMode`) errors display a redacted message inside the panel without discarding staged edits.
 
+### Setting explanations detail card and interactive TUI (`#116`)
+
+- **Overlay detail card (`Ctrl+Shift+,`):** A dedicated bottom detail card above the status banner displays the selected key's full name, plain-language apply scope (`Applies immediately to running windows`, `Applies to newly opened windows`, or `Applies on next Ourio session`), word-wrapped plain-English description, default value, allowed values/range, and amber security/read-only notes without overlapping the scrollable row list.
+- **Interactive terminal TUI (`ourio settings` / `ourio settings tui`):** Uses `ratatui` + `crossterm` backed by the same `SettingsPanelState` and atomic `SettingsStore::apply_batch` write path so saved changes apply live in running Ourio windows immediately. Terminals `>= 90` columns wide show a side-by-side 2-pane layout (section tabs, `/` filter, and settings list on the left; Setting Details and Staged Changes on the right); narrower terminals (such as `80x24`) stack vertically automatically. Raw mode and alternate screen are always restored on exit, error, or panic; non-TTY invocations exit `2` without touching terminal state.
+
 ## Where the code is
 
 - `ourio/ourio-settings-adapter/src/store.rs`, `fs_guard.rs`, `fs_write.rs`, `value_parse.rs`, `store_write.rs`: guarded `rustix` read/write, layering, typed value parsing, comment-preserving atomic writes, in-memory batch preview, and reload outcome.
-- `ourio/ourio-host/src/settings_apply.rs`, `settings_panel.rs`, `settings_panel_types.rs`: live application to the host runtime and renderer-agnostic settings panel state machine.
+- `ourio/ourio-host/src/settings_apply.rs`, `settings_panel.rs`, `settings_panel_types.rs`: live application to the host runtime, renderer-agnostic settings panel state machine, and `PanelSettingDetail` metadata.
 - `ourio/ourio-a11y-keymap/src/a11y/settings.rs`: AccessKit `SettingsDialog`, `SettingsSectionTab`, `SettingsFilterInput`, and `SettingsItem` nodes with sensitive redaction.
-- `frontends/rioterm/src/ourio/settings_cli.rs`, `startup.rs`, `watcher.rs`, `settings_live.rs`, `settings_notice.rs`, `panel_input.rs`, `render_settings.rs`: headless `ourio settings` CLI, start-up precedence, directory watch, reload pipeline, notice line, and Sugarloaf settings panel.
+- `frontends/rioterm/src/ourio/settings_cli.rs`, `settings_tui.rs`, `settings_tui_render.rs`, `startup.rs`, `watcher.rs`, `settings_live.rs`, `settings_notice.rs`, `panel_input.rs`, `render_settings.rs`: headless `ourio settings` CLI, interactive 2-pane `ratatui` TUI, start-up precedence, directory watch, reload pipeline, notice line, and Sugarloaf settings panel.

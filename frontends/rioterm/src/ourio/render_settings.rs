@@ -17,6 +17,7 @@ const TAB_ACTIVE_BG: [f32; 4] = [0.20, 0.36, 0.62, 0.95];
 const TAB_IDLE_BG: [f32; 4] = [0.14, 0.16, 0.21, 0.90];
 const ROW_SELECTED_BG: [f32; 4] = [0.18, 0.30, 0.50, 0.90];
 const FILTER_BG: [f32; 4] = [0.13, 0.15, 0.20, 0.95];
+const DETAIL_BG: [f32; 4] = [0.12, 0.14, 0.19, 0.96];
 const BANNER_WARN_BG: [f32; 4] = [0.36, 0.24, 0.08, 0.95];
 const BANNER_ERR_BG: [f32; 4] = [0.42, 0.12, 0.14, 0.95];
 const BANNER_OK_BG: [f32; 4] = [0.11, 0.32, 0.20, 0.95];
@@ -31,6 +32,11 @@ const TEXT_WARN: [u8; 4] = [255, 206, 118, 255];
 const PANEL_DEPTH: f32 = 0.07;
 const PANEL_ORDER: u8 = 22;
 const ROW_HEIGHT: f32 = 26.0;
+const LIST_TOP_OFFSET: f32 = 98.0;
+const BANNER_BOTTOM_OFFSET: f32 = 48.0;
+const DETAIL_CARD_H: f32 = 88.0;
+const DETAIL_CARD_MIN_H: f32 = 40.0;
+const DETAIL_CARD_GAP: f32 = 8.0;
 
 /// Compute centered logical panel geometry for the live settings panel.
 #[must_use]
@@ -43,7 +49,7 @@ pub fn settings_panel_layout(logical_w: f32, logical_h: f32) -> OverlayPanelLayo
         .min((logical_h - 16.0).max(200.0));
     let x = ((logical_w - width) * 0.5).max(8.0);
     let y = ((logical_h - height) * 0.5).max(8.0);
-    let chrome_h = 152.0;
+    let chrome_h = 152.0 + DETAIL_CARD_H + DETAIL_CARD_GAP;
     let usable_rows_h = (height - chrome_h).max(ROW_HEIGHT);
     let max_visible_rows = (usable_rows_h / ROW_HEIGHT).floor().max(1.0) as usize;
     OverlayPanelLayout {
@@ -53,6 +59,107 @@ pub fn settings_panel_layout(logical_w: f32, logical_h: f32) -> OverlayPanelLayo
         height,
         max_visible_rows,
     }
+}
+
+/// Compute the `(x, y, width, height)` rect for the bottom setting detail card
+/// inside the settings panel modal, positioned cleanly between the list rows
+/// and the status banner. Returns `None` when vertical space is below the
+/// minimum detail card height so it never overlaps the list rows or filter bar.
+#[must_use]
+pub(crate) fn detail_card_rect(
+    layout: &OverlayPanelLayout,
+) -> Option<(f32, f32, f32, f32)> {
+    let list_bottom =
+        layout.y + LIST_TOP_OFFSET + (layout.max_visible_rows as f32) * ROW_HEIGHT;
+    let banner_y = layout.y + layout.height - BANNER_BOTTOM_OFFSET;
+    let max_dh = banner_y - DETAIL_CARD_GAP - list_bottom;
+    if max_dh < DETAIL_CARD_MIN_H {
+        return None;
+    }
+    let dx = layout.x + 14.0;
+    let dw = (layout.width - 28.0).max(40.0);
+    let dh = DETAIL_CARD_H.min(max_dh);
+    let dy = banner_y - DETAIL_CARD_GAP - dh;
+    Some((dx, dy, dw, dh))
+}
+
+/// Word-wrap `text` into at most `max_lines` lines, each at most `max_chars`
+/// Unicode scalar values wide. Appends `…` on the final line when truncated.
+#[must_use]
+pub(crate) fn wrap_detail_text(
+    text: &str,
+    max_chars: usize,
+    max_lines: usize,
+) -> Vec<String> {
+    if max_chars == 0 || max_lines == 0 {
+        return Vec::new();
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_len = 0usize;
+    let mut truncated = false;
+
+    for word in words {
+        let word_len = word.chars().count();
+        if current.is_empty() {
+            if word_len <= max_chars {
+                current.push_str(word);
+                current_len = word_len;
+            } else {
+                current = truncate_to_chars(word, max_chars);
+                current_len = current.chars().count();
+            }
+        } else if current_len + 1 + word_len <= max_chars {
+            current.push(' ');
+            current.push_str(word);
+            current_len += 1 + word_len;
+        } else if lines.len() + 1 < max_lines {
+            lines.push(current);
+            if word_len <= max_chars {
+                current = word.to_owned();
+                current_len = word_len;
+            } else {
+                current = truncate_to_chars(word, max_chars);
+                current_len = current.chars().count();
+            }
+        } else {
+            truncated = true;
+            break;
+        }
+    }
+
+    if !current.is_empty() {
+        if truncated {
+            let trimmed = if current_len >= max_chars {
+                current
+                    .chars()
+                    .take(max_chars.saturating_sub(1))
+                    .collect::<String>()
+            } else {
+                current
+            };
+            lines.push(format!("{trimmed}…"));
+        } else {
+            lines.push(current);
+        }
+    }
+    lines
+}
+
+fn truncate_to_chars(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let prefix: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{prefix}…")
 }
 
 /// Outer modal bounding rect registered in `active_modal_rects` to occlude
@@ -275,6 +382,105 @@ pub fn paint_settings_panel(
         sugarloaf
             .text_mut()
             .draw(badge_x, ry + 4.0, &badge, &badge_opts);
+    }
+
+    // Selected-setting explanation detail card above the status banner
+    if let Some((dx, dy, dw, dh)) = detail_card_rect(&layout) {
+        sugarloaf.rounded_rect(
+            None,
+            dx,
+            dy,
+            dw,
+            dh,
+            DETAIL_BG,
+            PANEL_DEPTH,
+            5.0,
+            PANEL_ORDER + 2,
+        );
+        let max_chars = ((dw - 16.0) / 6.8).floor().max(24.0) as usize;
+        let detail_title_opts = DrawOpts {
+            font_size: 11.5,
+            color: TEXT_ACCENT,
+            bold: true,
+            ..DrawOpts::default()
+        };
+        let detail_body_opts = DrawOpts {
+            font_size: 11.0,
+            color: TEXT_PRIMARY,
+            ..DrawOpts::default()
+        };
+        let detail_meta_opts = DrawOpts {
+            font_size: 11.0,
+            color: TEXT_MUTED,
+            ..DrawOpts::default()
+        };
+        let detail_warn_opts = DrawOpts {
+            font_size: 11.0,
+            color: TEXT_WARN,
+            ..DrawOpts::default()
+        };
+
+        if let Some(detail) = panel.selected_detail() {
+            let heading = truncate_to_chars(
+                &format!("{}  —  {}", detail.full_key, detail.apply_scope_text),
+                max_chars,
+            );
+            sugarloaf
+                .text_mut()
+                .draw(dx + 8.0, dy + 6.0, &heading, &detail_title_opts);
+
+            let max_desc_lines = if dh >= 64.0 { 2 } else { 1 };
+            let wrapped =
+                wrap_detail_text(&detail.description, max_chars, max_desc_lines);
+            for (line_idx, line) in wrapped.iter().enumerate() {
+                let ly = dy + 22.0 + (line_idx as f32) * 14.0;
+                if ly + 12.0 <= dy + dh {
+                    sugarloaf
+                        .text_mut()
+                        .draw(dx + 8.0, ly, line, &detail_body_opts);
+                }
+            }
+
+            if dh >= 66.0 {
+                let meta = truncate_to_chars(
+                    &format!(
+                        "Default: {}   Allowed: {}",
+                        detail.default_value, detail.allowed_values
+                    ),
+                    max_chars,
+                );
+                sugarloaf
+                    .text_mut()
+                    .draw(dx + 8.0, dy + 52.0, &meta, &detail_meta_opts);
+            }
+
+            if dh >= 82.0 {
+                if let Some(note) = detail.security_note {
+                    let note_line = truncate_to_chars(note, max_chars);
+                    sugarloaf.text_mut().draw(
+                        dx + 8.0,
+                        dy + 68.0,
+                        &note_line,
+                        &detail_warn_opts,
+                    );
+                } else if let Some(staged) = detail.staged_summary.as_deref() {
+                    let staged_line = truncate_to_chars(staged, max_chars);
+                    sugarloaf.text_mut().draw(
+                        dx + 8.0,
+                        dy + 68.0,
+                        &staged_line,
+                        &detail_title_opts,
+                    );
+                }
+            }
+        } else {
+            sugarloaf.text_mut().draw(
+                dx + 8.0,
+                dy + (dh * 0.5 - 6.0).max(6.0),
+                "No settings match the current filter.",
+                &detail_meta_opts,
+            );
+        }
     }
 
     // Status / error / external-reload banner above footer

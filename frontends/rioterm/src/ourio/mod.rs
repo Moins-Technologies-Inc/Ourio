@@ -12,6 +12,11 @@ pub mod render_settings;
 pub mod settings_cli;
 pub mod settings_live;
 pub mod settings_notice;
+pub mod settings_tui;
+pub mod settings_tui_render;
+#[cfg(test)]
+#[path = "settings_tui_tests.rs"]
+mod settings_tui_tests;
 pub mod startup;
 pub mod startup_trace;
 #[cfg(test)]

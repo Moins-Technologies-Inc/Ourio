@@ -208,7 +208,7 @@ fn render_settings_layout_and_modal_rect_respect_open_and_plain_state() {
 
 #[test]
 fn pointer_motion_touch_and_dropped_file_are_confined_while_settings_panel_is_open() {
-    let mut plain = OurioFrontendHost::new(EffectiveStackMode::Plain);
+    let plain = OurioFrontendHost::new(EffectiveStackMode::Plain);
     assert!(!plain.on_pointer_or_drop_event());
     assert!(!plain.is_settings_panel_open());
 
@@ -230,4 +230,76 @@ fn pointer_motion_touch_and_dropped_file_are_confined_while_settings_panel_is_op
     assert_eq!(outcome, HostKeyOutcome::Consumed);
     assert!(!host.is_settings_panel_open());
     assert!(!host.on_pointer_or_drop_event());
+}
+
+#[test]
+fn render_settings_detail_card_never_overlaps_rows_and_wraps_cleanly() {
+    use crate::ourio::render_settings::{detail_card_rect, wrap_detail_text};
+
+    for (w, h) in [
+        (800.0, 200.0),
+        (800.0, 240.0),
+        (800.0, 260.0),
+        (800.0, 280.0),
+        (800.0, 360.0),
+        (640.0, 400.0),
+        (800.0, 600.0),
+        (1280.0, 720.0),
+        (1280.0, 800.0),
+        (1920.0, 1080.0),
+    ] {
+        let layout = settings_panel_layout(w, h);
+        let filter_bottom = layout.y + 66.0 + 24.0;
+        let list_bottom = layout.y + 98.0 + (layout.max_visible_rows as f32) * 26.0;
+        let banner_y = layout.y + layout.height - 48.0;
+
+        if let Some((dx, dy, dw, dh)) = detail_card_rect(&layout) {
+            assert!(dx >= layout.x);
+            assert!(dx + dw <= layout.x + layout.width);
+            assert!(dh >= 40.0, "detail card below min height at {w}x{h}: {dh}");
+            assert!(
+                filter_bottom <= dy,
+                "filter bar ({filter_bottom}) overlaps detail card ({dy}) at {w}x{h}"
+            );
+            assert!(
+                list_bottom <= dy,
+                "list rows ({list_bottom}) overlap detail card ({dy}) at {w}x{h}"
+            );
+            assert!(
+                dy + dh <= banner_y,
+                "detail card ({}) overlaps banner ({banner_y}) at {w}x{h}",
+                dy + dh
+            );
+            if h >= 360.0 {
+                assert!(dh >= 70.0, "detail card too short at {w}x{h}: {dh}");
+            }
+        } else {
+            assert!(
+                h < 240.0,
+                "detail card must be shown when logical_h >= 240.0 (got None at {w}x{h})"
+            );
+        }
+    }
+
+    assert!(
+        detail_card_rect(&settings_panel_layout(800.0, 200.0)).is_none(),
+        "ultra-short window must omit detail card instead of overlapping list rows"
+    );
+
+    let wrapped = wrap_detail_text(
+        "Controls the expanded width of the Ourio workspace switcher sidebar in logical pixels.",
+        32,
+        2,
+    );
+    assert_eq!(wrapped.len(), 2);
+    for line in &wrapped {
+        assert!(
+            line.chars().count() <= 32,
+            "line exceeded max_chars: {line:?}"
+        );
+    }
+    assert!(
+        wrapped[1].ends_with('…'),
+        "truncated 2-line wrap must end with ellipsis: {wrapped:?}"
+    );
 }
