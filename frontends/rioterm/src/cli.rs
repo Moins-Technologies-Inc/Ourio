@@ -10,13 +10,23 @@ use std::path::PathBuf;
 #[clap(author, about)]
 #[cfg_attr(
     target_os = "linux",
-    clap(name = "ourio", version = crate::ourio::version_string())
+    clap(
+        name = "ourio",
+        version = crate::ourio::version_string(),
+        args_conflicts_with_subcommands = true,
+        subcommand_negates_reqs = true,
+    )
 )]
 #[cfg_attr(not(target_os = "linux"), clap(version))]
 pub struct Cli {
     /// Options which can be passed via IPC.
     #[clap(flatten)]
     pub window_options: WindowOptions,
+
+    /// Linux-only Ourio subcommands (e.g. `ourio settings ...`).
+    #[cfg(target_os = "linux")]
+    #[command(subcommand)]
+    pub subcommand: Option<crate::ourio::settings_cli::OurioSubcommand>,
 }
 
 #[derive(Serialize, Deserialize, Args, Default, Clone, Debug, PartialEq, Eq)]

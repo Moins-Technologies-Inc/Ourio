@@ -159,6 +159,14 @@ pub fn elevated_keys_off_default(settings: &OurioSettings) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn render_redacted_toml(
+    settings: &OurioSettings,
+) -> Result<String, SettingsError> {
+    let mut safe_merged = settings.clone();
+    redact_settings_for_render(&mut safe_merged);
+    Ok(toml::to_string_pretty(&safe_merged)?)
+}
+
 fn redact_settings_for_render(settings: &mut OurioSettings) {
     let cfg = &mut settings.terminal.ourio;
     cfg.atuin.sync_token = None;

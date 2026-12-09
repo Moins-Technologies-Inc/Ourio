@@ -164,6 +164,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     _startup_phase.pause();
 
+    #[cfg(target_os = "linux")]
+    if let Some(ourio::settings_cli::OurioSubcommand::Settings(cmd)) = args.subcommand {
+        std::process::exit(ourio::settings_cli::run(cmd));
+    }
+
     let write_config_path = args.window_options.terminal_options.write_config.clone();
     if let Some(config_path) = write_config_path {
         let _ = setup_logs_by_filter_level("TRACE", false);

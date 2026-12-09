@@ -4,6 +4,7 @@
 //! `PlainFallback` recovery mode.
 
 pub mod render;
+pub mod settings_cli;
 pub mod settings_live;
 pub mod settings_notice;
 pub mod startup;

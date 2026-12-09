@@ -25,12 +25,15 @@ pub mod error;
 pub mod explain;
 mod extract;
 mod fs_guard;
+mod fs_write;
 pub mod model;
 pub mod preview;
 mod redact;
 pub mod schema;
 pub mod store;
+mod store_write;
 pub mod validate;
+pub mod value_parse;
 
 pub use crate::error::{DiagnosticSeverity, SettingsError, ValidationDiagnostic};
 pub use crate::explain::{
@@ -62,4 +65,6 @@ pub use crate::store::{
     MAX_SETTINGS_FILE_BYTES, ReloadOutcome, SETTINGS_FILE_NAME, STACK_FALLBACK_FILE_NAME,
     SettingsStore, WritableByOthers,
 };
+pub use crate::store_write::{SettingEditOp, WriteOutcome};
 pub use crate::validate::{validate, validate_toml};
+pub use crate::value_parse::{format_setting_value_text, redact_setting_value};
