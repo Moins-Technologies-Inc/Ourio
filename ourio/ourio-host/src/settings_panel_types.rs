@@ -3,8 +3,10 @@
 use ourio_settings_adapter::{
     ApplyScope, BREADCRUMB_ATUIN, BREADCRUMB_AUTOMATION, BREADCRUMB_LINKS,
     BREADCRUMB_OUROWARDEN, BREADCRUMB_RECORDING, BREADCRUMB_STACK, BREADCRUMB_UI,
-    BREADCRUMB_ZELLIJ, DiagnosticSeverity, SecurityImpact, SettingEditOp, SettingsError,
-    ValidationDiagnostic, sanitize_parse_error,
+    BREADCRUMB_ZELLIJ, Constraint, DiagnosticSeverity, SecurityImpact, SettingDescriptor,
+    SettingEditOp, SettingsError, ValidationDiagnostic, ValueType,
+    format_setting_value_text, is_forbidden_file_setting, redact_personal_paths,
+    sanitize_parse_error,
 };
 
 pub(crate) const READ_ONLY_CREDENTIAL_MSG: &str = "Read-only: credentials cannot be stored in settings.toml; use Secret Service / Bitwarden.";
@@ -148,6 +150,49 @@ pub struct SettingsRowView {
     pub is_selected: bool,
 }
 
+/// Rich metadata and plain-English explanation for the currently selected setting row.
+///
+/// Returned by [`crate::settings_panel::SettingsPanelState::selected_detail`].
+/// Sensitive values and personal home paths are always redacted.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_host::settings_panel::SettingsPanelState;
+/// use ourio_settings_adapter::OurioSettings;
+///
+/// let settings = OurioSettings::default();
+/// let mut panel = SettingsPanelState::new(&settings);
+/// panel.open(&settings);
+/// let detail = panel.selected_detail().expect("selected setting detail");
+/// assert!(detail.full_key.starts_with("terminal.ourio."));
+/// assert!(!detail.description.is_empty());
+/// assert!(!detail.allowed_values.is_empty());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelSettingDetail {
+    /// Canonical dot-separated setting key (for example `terminal.ourio.ui.sidebar_width_px`).
+    pub full_key: String,
+    /// Human-readable section label (for example `"UI"`).
+    pub section_label: &'static str,
+    /// Plain-English description from [`SettingDescriptor::description`].
+    pub description: String,
+    /// Effective display value (`"<redacted>"` for sensitive or read-only credential keys).
+    pub current_value: String,
+    /// Built-in default value text (`"<redacted>"` for sensitive or read-only credential keys).
+    pub default_value: String,
+    /// Human-readable summary of allowed values or constraints.
+    pub allowed_values: String,
+    /// Plain-English explanation of when changes take effect.
+    pub apply_scope_text: &'static str,
+    /// Optional security or read-only storage note.
+    pub security_note: Option<&'static str>,
+    /// Whether this setting currently has a staged edit.
+    pub is_dirty: bool,
+    /// Optional summary of the staged edit (redacted for sensitive keys and home paths).
+    pub staged_summary: Option<String>,
+}
+
 /// Outcome returned from [`crate::settings_panel::SettingsPanelState::handle_key`]
 /// or [`crate::settings_panel::SettingsPanelState::handle_ime_commit`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +219,102 @@ pub(crate) fn section_label_for_breadcrumb(breadcrumb: &str) -> &'static str {
         .iter()
         .find(|s| s.breadcrumb == breadcrumb)
         .map_or("Other", |s| s.label)
+}
+
+pub(crate) const fn apply_scope_text(scope: ApplyScope) -> &'static str {
+    match scope {
+        ApplyScope::Live => "Applies immediately to running windows",
+        ApplyScope::NextWindow => "Applies to newly opened windows",
+        ApplyScope::NextSession => "Applies on next Ourio session",
+    }
+}
+
+pub(crate) fn format_allowed_values(
+    desc: &SettingDescriptor,
+    is_read_only: bool,
+) -> String {
+    if is_read_only {
+        return "read-only (never stored in settings.toml)".to_owned();
+    }
+    match (&desc.constraint, &desc.value_type) {
+        (Constraint::IntRange { min, max }, _) => format!("{min}..{max}"),
+        (Constraint::OneOf(variants), _) if !variants.is_empty() => variants.join(" | "),
+        (_, ValueType::Enum(variants)) if !variants.is_empty() => variants.join(" | "),
+        (_, ValueType::Bool) => "true | false".to_owned(),
+        (_, ValueType::StringList) => "comma-separated list".to_owned(),
+        (Constraint::IdentifierPattern, ValueType::OptionalString) => {
+            "identifier [A-Za-z0-9._-] (unset to clear)".to_owned()
+        }
+        (Constraint::IdentifierPattern, _) => "identifier [A-Za-z0-9._-]".to_owned(),
+        (_, ValueType::Integer) => "integer".to_owned(),
+        (_, ValueType::OptionalString) => "non-empty string (unset to clear)".to_owned(),
+        (_, ValueType::String) | (_, ValueType::Enum(_)) => "string".to_owned(),
+    }
+}
+
+pub(crate) const fn security_note_for(
+    desc: &SettingDescriptor,
+    is_read_only: bool,
+) -> Option<&'static str> {
+    if is_read_only {
+        Some("Never stored in settings.toml; configure via your shell/keyring.")
+    } else if matches!(desc.security_impact, SecurityImpact::Elevated) {
+        Some(
+            "Elevated security impact — requires explicit confirmation to change off safe default.",
+        )
+    } else {
+        None
+    }
+}
+
+pub(crate) fn format_staged_summary(
+    desc: &SettingDescriptor,
+    is_read_only: bool,
+    op: &SettingEditOp,
+) -> String {
+    match op {
+        SettingEditOp::Set { raw_value, .. } => {
+            if desc.sensitive || is_read_only {
+                "staged: <redacted>".to_owned()
+            } else if matches!(desc.value_type, ValueType::StringList)
+                && raw_value.is_empty()
+            {
+                "staged: []".to_owned()
+            } else {
+                format!("staged: {}", redact_personal_paths(raw_value))
+            }
+        }
+        SettingEditOp::Unset { .. } => "staged: unset (revert to default)".to_owned(),
+    }
+}
+
+pub(crate) fn build_setting_detail(
+    desc: &SettingDescriptor,
+    current_value: String,
+    staged_op: Option<&SettingEditOp>,
+) -> PanelSettingDetail {
+    let is_read_only = is_forbidden_file_setting(&desc.key);
+    let default_value = if desc.sensitive || is_read_only {
+        "<redacted>".to_owned()
+    } else {
+        format_setting_value_text(&desc.default_value)
+    };
+    let is_dirty = staged_op.is_some();
+    let staged_summary =
+        staged_op.map(|op| format_staged_summary(desc, is_read_only, op));
+
+    PanelSettingDetail {
+        full_key: desc.key.clone(),
+        section_label: section_label_for_breadcrumb(&desc.breadcrumb),
+        description: desc.description.clone(),
+        current_value,
+        default_value,
+        allowed_values: format_allowed_values(desc, is_read_only),
+        apply_scope_text: apply_scope_text(desc.apply_scope),
+        security_note: security_note_for(desc, is_read_only),
+        is_dirty,
+        staged_summary,
+    }
 }
 
 pub(crate) fn format_panel_error(err: &SettingsError) -> String {

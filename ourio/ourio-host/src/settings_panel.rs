@@ -32,12 +32,12 @@ use ourio_settings_adapter::{
 };
 
 use crate::settings_panel_types::{
-    EXTERNAL_RELOAD_DIRTY_BANNER, READ_ONLY_CREDENTIAL_MSG, format_panel_error,
-    section_label_for_breadcrumb,
+    EXTERNAL_RELOAD_DIRTY_BANNER, READ_ONLY_CREDENTIAL_MSG, build_setting_detail,
+    format_panel_error, section_label_for_breadcrumb,
 };
 pub use crate::settings_panel_types::{
-    ElevatedConfirmPrompt, PanelInputMode, PanelKey, PanelOutcome, SECTIONS, SectionTab,
-    SettingsRowView,
+    ElevatedConfirmPrompt, PanelInputMode, PanelKey, PanelOutcome, PanelSettingDetail,
+    SECTIONS, SectionTab, SettingsRowView,
 };
 
 /// Pure Rust state machine for the in-terminal live settings panel.
@@ -326,6 +326,22 @@ impl SettingsPanelState {
             });
         }
         rows
+    }
+
+    /// Return rich explanation metadata for the currently selected visible row,
+    /// or `None` when the panel is closed or the current filter matches no settings.
+    #[must_use]
+    pub fn selected_detail(&self) -> Option<PanelSettingDetail> {
+        if !self.is_open {
+            return None;
+        }
+        let row = self.visible_rows().into_iter().nth(self.selected_row)?;
+        let desc = self.descriptors.iter().find(|d| d.key == row.key)?;
+        Some(build_setting_detail(
+            desc,
+            row.display_value,
+            self.staged_ops.get(&desc.key),
+        ))
     }
 
     /// Project the current panel state into an AccessKit [`SettingsDialogNode`]

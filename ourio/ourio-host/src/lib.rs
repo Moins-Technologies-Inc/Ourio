@@ -47,8 +47,8 @@ pub use ourio_viewport_policy::WindowVisibility;
 pub use renderframe_bridge::{RenderFrameHostBridge, RoutedKeyInput, RoutedMouseInput};
 pub use services_host::{HostRuntimeMode, NoopSniTransport, OurioHostRuntime};
 pub use settings_panel::{
-    ElevatedConfirmPrompt, PanelInputMode, PanelKey, PanelOutcome, SECTIONS, SectionTab,
-    SettingsPanelState, SettingsRowView,
+    ElevatedConfirmPrompt, PanelInputMode, PanelKey, PanelOutcome, PanelSettingDetail,
+    SECTIONS, SectionTab, SettingsPanelState, SettingsRowView,
 };
 pub use transport::RenderFrameTransportHandle;
 pub use workspace_host::{SidebarDock, WorkspaceHostController};

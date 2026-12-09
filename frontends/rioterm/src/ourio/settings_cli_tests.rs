@@ -83,12 +83,44 @@ fn cli_grammar_preserves_rio_launch_and_rejects_plain_with_settings() {
     assert_eq!(
         parsed.subcommand,
         Some(OurioSubcommand::Settings(SettingsArgs {
-            command: SettingsCommand::Get {
+            command: Some(SettingsCommand::Get {
                 key: "terminal.ourio.ui.sidebar_width_px".to_owned(),
                 json: false,
-            }
+            })
         }))
     );
+
+    // `ourio settings tui` parses into SettingsCommand::Tui.
+    let parsed_tui =
+        Cli::try_parse_from(["ourio", "settings", "tui"]).expect("settings tui");
+    assert_eq!(
+        parsed_tui.subcommand,
+        Some(OurioSubcommand::Settings(SettingsArgs {
+            command: Some(SettingsCommand::Tui)
+        }))
+    );
+
+    // Bare `ourio settings` parses into SettingsArgs { command: None }.
+    let parsed_bare = Cli::try_parse_from(["ourio", "settings"]).expect("bare settings");
+    assert_eq!(
+        parsed_bare.subcommand,
+        Some(OurioSubcommand::Settings(SettingsArgs { command: None }))
+    );
+
+    // `ourio --plain settings tui` must be rejected by clap with exit code 2.
+    let err_plain_tui = Cli::try_parse_from(["ourio", "--plain", "settings", "tui"])
+        .expect_err("--plain settings tui must fail");
+    assert_eq!(err_plain_tui.exit_code(), 2);
+
+    // Non-interactive `execute()` on `tui` and bare `settings` exits 2.
+    let tmp = ScratchConfig::new("cli-tui-non-tty");
+    let store = SettingsStore::new(tmp.root().join("ourio"));
+    let (tui_code, _tui_out, tui_err) = run_cli(&store, &["tui"]);
+    assert_eq!(tui_code, 2);
+    assert!(tui_err.contains("settings_tui_requires_tty"));
+    let (bare_code, _bare_out, bare_err) = run_cli(&store, &[]);
+    assert_eq!(bare_code, 2);
+    assert!(bare_err.contains("Usage: ourio settings"));
 }
 
 #[test]

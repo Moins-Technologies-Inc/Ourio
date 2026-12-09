@@ -4,7 +4,7 @@
 //! Dispatched in `frontends/rioterm/src/main.rs` before logger, Rio config,
 //! winit, GPU, or PTY initialization so it works cleanly in headless shells.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
@@ -14,6 +14,8 @@ use ourio_host::ourio_settings_adapter::{
     SettingValue, SettingsError, SettingsStore, ValidationDiagnostic, WriteOutcome,
 };
 use serde::Serialize;
+
+use crate::ourio::settings_tui;
 
 const VALID_SECTIONS: [&str; 8] = [
     "stack",
@@ -36,14 +38,16 @@ pub enum OurioSubcommand {
 /// Arguments for `ourio settings`.
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub struct SettingsArgs {
-    /// Settings operation to execute.
+    /// Settings operation to execute (omit on an interactive terminal to launch the TUI).
     #[command(subcommand)]
-    pub command: SettingsCommand,
+    pub command: Option<SettingsCommand>,
 }
 
 /// Subcommands under `ourio settings`.
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum SettingsCommand {
+    /// Launch the interactive 2-pane terminal settings UI.
+    Tui,
     /// Print the effective value of a setting key.
     Get {
         /// Canonical setting key (e.g. `terminal.ourio.ui.sidebar_width_px`).
@@ -120,20 +124,54 @@ pub fn run(args: SettingsArgs) -> i32 {
         env.home.as_deref(),
     );
     let store = SettingsStore::new(dir);
-    let mut stdout = std::io::stdout().lock();
-    let mut stderr = std::io::stderr().lock();
-    execute(&store, args, &mut stdout, &mut stderr)
+    let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    match args.command {
+        Some(SettingsCommand::Tui) => {
+            let mut stderr = std::io::stderr().lock();
+            settings_tui::run_tui(&store, &mut stderr)
+        }
+        None if is_tty => {
+            let mut stderr = std::io::stderr().lock();
+            settings_tui::run_tui(&store, &mut stderr)
+        }
+        other => {
+            let mut stdout = std::io::stdout().lock();
+            let mut stderr = std::io::stderr().lock();
+            execute(
+                &store,
+                SettingsArgs { command: other },
+                &mut stdout,
+                &mut stderr,
+            )
+        }
+    }
 }
 
 /// Executes `ourio settings` against `store`, writing output to `out` and
-/// diagnostics/errors to `err`.
+/// diagnostics/errors to `err` (non-interactive path).
 pub fn execute(
     store: &SettingsStore,
     args: SettingsArgs,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    match args.command {
+    let Some(command) = args.command else {
+        let _ = writeln!(
+            err,
+            "Usage: ourio settings <tui|get|set|unset|explain|validate|list> [OPTIONS]\n\
+             Run `ourio settings` in an interactive terminal to launch the settings TUI, \
+             or `ourio settings --help` for subcommand details."
+        );
+        return 2;
+    };
+    match command {
+        SettingsCommand::Tui => {
+            let _ = writeln!(
+                err,
+                "error [settings_tui_requires_tty]: interactive settings TUI requires a terminal (TTY) on stdin and stdout."
+            );
+            2
+        }
         SettingsCommand::Get { key, json } => cmd_get(store, &key, json, out, err),
         SettingsCommand::Set {
             key,
