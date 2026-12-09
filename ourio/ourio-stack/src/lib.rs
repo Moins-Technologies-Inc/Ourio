@@ -7,7 +7,7 @@ pub mod plan;
 
 pub use config::{
     StackConfig, StackError, StackMode, StackSection, load_stack_config,
-    load_stack_config_or_default, parse_stack_config,
+    parse_stack_config,
 };
 pub use paths::{
     ATUIN_DEFAULT_CONFIG, FISH_ATUIN_HOOK, ManagedPaths, STACK_DEFAULT_CONFIG,

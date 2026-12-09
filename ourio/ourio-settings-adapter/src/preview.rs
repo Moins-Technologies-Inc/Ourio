@@ -6,7 +6,7 @@ use crate::error::{SettingsError, ValidationDiagnostic};
 use crate::extract::{extract_setting_value, setting_values_equal};
 use crate::model::{OurioSettings, OurioSettingsPatch, parse_patch_toml};
 use crate::redact::redact_personal_paths;
-use crate::schema::{SecurityImpact, SettingValue, schema};
+use crate::schema::{ApplyScope, SecurityImpact, SettingValue, schema};
 use crate::validate::validate;
 
 /// A single setting difference produced by [`preview`].
@@ -20,6 +20,8 @@ pub struct SettingChange {
     pub new_value: SettingValue,
     /// Whether applying this change requires restarting Ourio or the multiplexer.
     pub requires_restart: bool,
+    /// When this change takes effect in a running Ourio.
+    pub apply_scope: ApplyScope,
     /// Security impact classification of this change.
     pub security_impact: SecurityImpact,
 }
@@ -69,23 +71,7 @@ pub fn preview(
 
     let diagnostics = validate(&merged)?;
 
-    let mut changes = Vec::new();
-    for descriptor in schema().settings {
-        if !setting_values_equal(current, &merged, &descriptor.key) {
-            let old_value = extract_setting_value(current, &descriptor.key)
-                .unwrap_or_else(|| descriptor.default_value.clone());
-            let new_value = extract_setting_value(&merged, &descriptor.key)
-                .unwrap_or_else(|| descriptor.default_value.clone());
-
-            changes.push(SettingChange {
-                key: descriptor.key,
-                old_value,
-                new_value,
-                requires_restart: descriptor.requires_restart,
-                security_impact: descriptor.security_impact,
-            });
-        }
-    }
+    let changes = diff_settings(current, &merged);
 
     // Strip sensitive fields and redact personal home paths before rendering preview TOML.
     let mut safe_merged = merged;
@@ -103,6 +89,74 @@ pub fn preview(
         diagnostics,
         rendered_toml,
     })
+}
+
+/// Lists every key whose value differs between `old` and `new`, sorted by key.
+///
+/// Sensitive values are redacted exactly as in [`preview`]. Neither argument
+/// is validated or modified.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_settings_adapter::{ApplyScope, OurioSettings, diff_settings};
+///
+/// let old = OurioSettings::default();
+/// let mut new = old.clone();
+/// new.terminal.ourio.ui.overview_grid = false;
+/// let changes = diff_settings(&old, &new);
+/// assert_eq!(changes.len(), 1);
+/// assert_eq!(changes[0].key, "terminal.ourio.ui.overview_grid");
+/// assert_eq!(changes[0].apply_scope, ApplyScope::Live);
+/// ```
+#[must_use]
+pub fn diff_settings(old: &OurioSettings, new: &OurioSettings) -> Vec<SettingChange> {
+    let mut changes = Vec::new();
+    for descriptor in schema().settings {
+        if !setting_values_equal(old, new, &descriptor.key) {
+            let old_value = extract_setting_value(old, &descriptor.key)
+                .unwrap_or_else(|| descriptor.default_value.clone());
+            let new_value = extract_setting_value(new, &descriptor.key)
+                .unwrap_or_else(|| descriptor.default_value.clone());
+
+            changes.push(SettingChange {
+                key: descriptor.key,
+                old_value,
+                new_value,
+                requires_restart: descriptor.requires_restart,
+                apply_scope: descriptor.apply_scope,
+                security_impact: descriptor.security_impact,
+            });
+        }
+    }
+    changes
+}
+
+/// Lists the keys with an elevated security impact whose value in `settings`
+/// is not the safe built-in default, sorted by key. Key names only.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_settings_adapter::{OurioSettings, elevated_keys_off_default};
+///
+/// let mut settings = OurioSettings::default();
+/// assert!(elevated_keys_off_default(&settings).is_empty());
+///
+/// settings.terminal.ourio.zellij.osc52_read = true;
+/// settings.terminal.ourio.ui.sidebar_width_px = 300; // not an elevated key
+/// assert_eq!(
+///     elevated_keys_off_default(&settings),
+///     vec!["terminal.ourio.zellij.osc52_read".to_owned()]
+/// );
+/// ```
+#[must_use]
+pub fn elevated_keys_off_default(settings: &OurioSettings) -> Vec<String> {
+    diff_settings(&OurioSettings::default(), settings)
+        .into_iter()
+        .filter(|change| change.security_impact == SecurityImpact::Elevated)
+        .map(|change| change.key)
+        .collect()
 }
 
 fn redact_settings_for_render(settings: &mut OurioSettings) {

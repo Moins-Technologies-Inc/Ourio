@@ -71,6 +71,32 @@ pub enum SecurityImpact {
     Elevated,
 }
 
+/// When a changed setting takes effect in a running Ourio.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_settings_adapter::{ApplyScope, descriptor_for};
+///
+/// let live = descriptor_for("terminal.ourio.ui.sidebar_width_px").expect("known key");
+/// assert_eq!(live.apply_scope, ApplyScope::Live);
+/// assert!(!live.requires_restart);
+///
+/// let session = descriptor_for("terminal.ourio.stack.mode").expect("known key");
+/// assert_eq!(session.apply_scope, ApplyScope::NextSession);
+/// assert!(session.requires_restart);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApplyScope {
+    /// Applied to running windows as soon as the settings file is reloaded.
+    Live,
+    /// Applied to windows opened after the change.
+    NextWindow,
+    /// Applied the next time Ourio (or the multiplexer session) starts.
+    NextSession,
+}
+
 /// Exportable typed value representation used by schema, `explain`, and `preview`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -106,8 +132,11 @@ pub struct SettingDescriptor {
     pub description: String,
     /// Whether the setting holds secret/credential material and must be redacted on export.
     pub sensitive: bool,
-    /// Whether changing this setting requires restarting Ourio or the multiplexer session.
+    /// Whether changing this setting requires restarting Ourio or the multiplexer session
+    /// (derived: `apply_scope != ApplyScope::Live`).
     pub requires_restart: bool,
+    /// When a change to this setting takes effect.
+    pub apply_scope: ApplyScope,
     /// Security impact classification when modifying this setting.
     pub security_impact: SecurityImpact,
 }
@@ -129,7 +158,7 @@ pub(super) struct DescSpec {
     pub(super) constraint: Constraint,
     pub(super) description: &'static str,
     pub(super) sensitive: bool,
-    pub(super) requires_restart: bool,
+    pub(super) apply_scope: ApplyScope,
     pub(super) security_impact: SecurityImpact,
 }
 
@@ -143,7 +172,8 @@ impl From<DescSpec> for SettingDescriptor {
             constraint: spec.constraint,
             description: spec.description.to_owned(),
             sensitive: spec.sensitive,
-            requires_restart: spec.requires_restart,
+            requires_restart: spec.apply_scope != ApplyScope::Live,
+            apply_scope: spec.apply_scope,
             security_impact: spec.security_impact,
         }
     }

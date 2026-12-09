@@ -62,21 +62,22 @@ impl SniTransport for NoopSniTransport {
     }
 }
 
-struct ActiveHostState {
+pub(crate) struct ActiveHostState {
     renderframe: RenderFrameHostBridge,
     transport: Option<RenderFrameTransportHandle>,
-    workspace: WorkspaceHostController,
+    pub(crate) workspace: WorkspaceHostController,
     zellij_bridge: BridgeState,
     zellij_recovery: Option<BridgeRecoveryController>,
     theme_palette: OurioThemePalette,
-    pane_transitions: Option<PaneTransitionEngine>,
+    pub(crate) pane_transitions: Option<PaneTransitionEngine>,
     a11y_builder: A11yTreeBuilder,
-    settings: OurioSettings,
+    pub(crate) settings: OurioSettings,
     tray: TrayController<NoopSniTransport>,
     quake: Option<QuakeController>,
-    runner: OuroSearchProvider,
+    pub(crate) runner: OuroSearchProvider,
     widgets_config: WidgetsConfig,
-    deep_link_policy: DeepLinkPolicy,
+    pub(crate) deep_link_policy: DeepLinkPolicy,
+    settings_notice: Option<String>,
 }
 
 impl ActiveHostState {
@@ -132,16 +133,52 @@ pub struct OurioHostRuntime {
 }
 
 impl OurioHostRuntime {
-    /// Construct a unified Linux host runtime from [`EffectiveStackMode`].
+    /// Construct a unified Linux host runtime from [`EffectiveStackMode`] with
+    /// the built-in default settings.
     #[must_use]
     pub fn from_stack_mode(stack_mode: EffectiveStackMode) -> Self {
+        Self::build(stack_mode, None)
+    }
+
+    /// Construct a unified Linux host runtime from [`EffectiveStackMode`] and
+    /// the settings loaded at start-up.
+    ///
+    /// The live keys are applied at once; the sidebar still starts hidden. In
+    /// `Plain` and `PlainFallback` the settings are dropped unused.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_host::OurioHostRuntime;
+    /// use ourio_settings_adapter::OurioSettings;
+    /// use ourio_stack::EffectiveStackMode;
+    ///
+    /// let mut settings = OurioSettings::default();
+    /// settings.terminal.ourio.ui.sidebar_width_px = 320;
+    /// let runtime = OurioHostRuntime::from_stack_mode_with_settings(
+    ///     EffectiveStackMode::FullStack,
+    ///     settings,
+    /// );
+    /// assert_eq!(runtime.workspace().map(|ws| ws.sidebar_width_px()), Some(320));
+    /// ```
+    #[must_use]
+    pub fn from_stack_mode_with_settings(
+        stack_mode: EffectiveStackMode,
+        settings: OurioSettings,
+    ) -> Self {
+        Self::build(stack_mode, Some(settings))
+    }
+
+    /// `settings == None` means the built-in defaults; they are only built
+    /// when the stack is active, so plain mode allocates no settings.
+    fn build(stack_mode: EffectiveStackMode, settings: Option<OurioSettings>) -> Self {
         let state = if stack_mode.uses_zellij() {
             let zellij_recovery =
                 BridgeRecoveryController::new("default", BackoffPolicy::default()).ok();
             let pane_transitions =
                 PaneTransitionEngine::new(AnimationConfig::default()).ok();
             let quake = QuakeController::new(QuakeConfig::default()).ok();
-            HostState::Active(Box::new(ActiveHostState {
+            let mut active = Box::new(ActiveHostState {
                 renderframe: RenderFrameHostBridge::new(80, 24),
                 transport: None,
                 workspace: WorkspaceHostController::new(),
@@ -150,13 +187,16 @@ impl OurioHostRuntime {
                 theme_palette: OurioThemePalette::moinstech_dark(),
                 pane_transitions,
                 a11y_builder: A11yTreeBuilder::new(),
-                settings: OurioSettings::default(),
+                settings: settings.unwrap_or_default(),
                 tray: TrayController::new(NoopSniTransport),
                 quake,
                 runner: OuroSearchProvider::new(RunnerPrivacyConfig::default()),
                 widgets_config: WidgetsConfig::default(),
                 deep_link_policy: DeepLinkPolicy::default(),
-            }))
+                settings_notice: None,
+            });
+            crate::settings_apply::apply_wired_keys(&mut active);
+            HostState::Active(active)
         } else {
             HostState::Plain
         };
@@ -205,7 +245,7 @@ impl OurioHostRuntime {
         }
     }
 
-    fn active_mut(&mut self) -> Option<&mut ActiveHostState> {
+    pub(crate) fn active_mut(&mut self) -> Option<&mut ActiveHostState> {
         match &mut self.state {
             HostState::Plain => None,
             HostState::Active(active) => Some(active),
@@ -413,7 +453,7 @@ impl OurioHostRuntime {
     }
 
     /// Return `true` if any Ourio visual layer (RenderFrame surface, sidebar,
-    /// overview, or history palette) should be painted this frame.
+    /// overview, history palette, or settings notice) should be painted this frame.
     #[must_use]
     pub fn has_visual_overlay(&self) -> bool {
         let Some(active) = self.active() else {
@@ -426,6 +466,50 @@ impl OurioHostRuntime {
             || active.workspace.sidebar_mode() != SidebarMode::Hidden
             || active.workspace.is_overview_open()
             || active.workspace.is_history_palette_open()
+            || active.settings_notice.is_some()
+    }
+
+    /// Show or clear the settings status notice (already redacted by the
+    /// caller); strict no-op in plain mode.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_host::OurioHostRuntime;
+    /// use ourio_stack::EffectiveStackMode;
+    ///
+    /// let mut runtime = OurioHostRuntime::from_stack_mode(EffectiveStackMode::FullStack);
+    /// runtime.set_settings_notice(Some("settings reloaded".to_owned()));
+    /// assert!(runtime.has_visual_overlay());
+    /// runtime.set_settings_notice(None);
+    /// assert!(!runtime.has_visual_overlay());
+    /// ```
+    pub fn set_settings_notice(&mut self, notice: Option<String>) {
+        if let Some(active) = self.active_mut() {
+            active.settings_notice = notice;
+        }
+    }
+
+    /// Return the settings status notice to paint, if any.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_host::OurioHostRuntime;
+    /// use ourio_stack::EffectiveStackMode;
+    ///
+    /// let mut runtime = OurioHostRuntime::from_stack_mode(EffectiveStackMode::FullStack);
+    /// assert_eq!(runtime.settings_notice(), None);
+    /// runtime.set_settings_notice(Some("notice".to_owned()));
+    /// assert_eq!(runtime.settings_notice(), Some("notice"));
+    ///
+    /// let mut plain = OurioHostRuntime::from_stack_mode(EffectiveStackMode::Plain);
+    /// plain.set_settings_notice(Some("ignored".to_owned()));
+    /// assert_eq!(plain.settings_notice(), None);
+    /// ```
+    #[must_use]
+    pub fn settings_notice(&self) -> Option<&str> {
+        self.active()?.settings_notice.as_deref()
     }
 
     /// Build a [`SugarloafDrawList`] when active and a RenderFrame surface is
@@ -485,6 +569,25 @@ impl OurioHostRuntime {
     #[must_use]
     pub fn pane_transitions(&self) -> Option<&PaneTransitionEngine> {
         self.active()?.pane_transitions.as_ref()
+    }
+
+    /// Return a mutable reference to the pane transition animation engine when
+    /// active and initialized; always `None` in plain mode.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_host::OurioHostRuntime;
+    /// use ourio_stack::EffectiveStackMode;
+    ///
+    /// let mut runtime = OurioHostRuntime::from_stack_mode(EffectiveStackMode::FullStack);
+    /// assert!(runtime.pane_transitions_mut().is_some());
+    ///
+    /// let mut plain = OurioHostRuntime::from_stack_mode(EffectiveStackMode::Plain);
+    /// assert!(plain.pane_transitions_mut().is_none());
+    /// ```
+    pub fn pane_transitions_mut(&mut self) -> Option<&mut PaneTransitionEngine> {
+        self.active_mut()?.pane_transitions.as_mut()
     }
 
     /// Return the Linux AccessKit accessibility tree builder when active.

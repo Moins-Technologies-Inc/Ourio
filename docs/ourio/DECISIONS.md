@@ -133,3 +133,20 @@
   - *Cons:* Loses rich SSH-agent status and targeted terminal auto-fill UX.
 - **Consequence:** Governs M9 `OUR-035`.
 - **Proposed default until decided:** Option A.
+
+---
+
+## 3. Live Settings Decisions (`OUR-037`, Answered 2026-12-06 and 2026-12-07)
+
+Asked for the live-settings feature (`OUR-037`, tracking issue `Moins-Technologies-Inc/Ourio#98`). Hub decision records: `E598`–`E603`, `E615`, `E616`. User-facing description: [../wiki/live-settings.md](../wiki/live-settings.md).
+
+| Ref | Hub record | Decision | Binding Rule |
+|---|---|---|---|
+| Delivery | `E598` | Options A, B and C | Three slices: watched `settings.toml` (A), `ourio settings` command (B), in-terminal panel (C). No OuroControlCenter page. |
+| `OD-S1` | `E599` | Option A | `settings.toml` is the primary file. `terminal.ourio.stack.mode` is read there first and falls back to `stack.toml`, which is never deleted or rewritten. |
+| `OD-S2` | `E600` | Option B | With the Ourio stack active, `Ctrl+Shift+,` opens the Ourio settings panel (Slice C), which offers an action to open Rio's `config.toml`; in `--plain` the chord keeps Rio's behaviour. |
+| `OD-S3` | `E601` | Option A | Symlinks and non-regular files are refused (`O_NOFOLLOW`) on `settings.toml`, `stack.toml` and `$XDG_CONFIG_HOME/ourio`, for reads and writes. Start-up fails closed to the plain fallback; a reload keeps the previous settings. |
+| `OD-S4` | `E602` | Option A | When `settings.toml` is deleted while Ourio runs, live settings return to the built-in defaults at once and the directory stays watched. |
+| `OD-S5` | `E603` | Option A | `ourio settings set` and `unset` (Slice B) and the panel (Slice C) require an explicit confirmation when an edit moves an Elevated key away from its safe default or newly raises a security notice. |
+| `OD-S6` | `E615` | Option A | A `settings.toml` that contains `atuin.sync_token`, in any TOML form, is rejected whole with the redacted error `atuin_sync_token_file_forbidden`. At start-up the defaults apply with the stack active; on reload the previous settings stay. The error and the logs never contain the token. |
+| `OD-S7` | `E616` | Option A | `stack.plain_escape_hatch` stays in the schema and does nothing: `--plain` is always honoured, and the value `false` validates with the warning `stack_plain_escape_hatch_ignored`. |

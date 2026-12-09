@@ -115,6 +115,10 @@ impl Application<'_> {
             rio_backend::config::config_dir_path(),
             event_proxy.clone(),
         );
+        #[cfg(target_os = "linux")]
+        let mut ourio_host = ourio_host;
+        #[cfg(target_os = "linux")]
+        crate::ourio::settings_live::start_watch(&mut ourio_host, event_proxy.clone());
         let scheduler = Scheduler::new(proxy);
         event_loop.listen_device_events(DeviceEvents::Never);
 
@@ -722,6 +726,27 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                         false,
                         timer_id,
                     );
+                }
+            }
+            #[cfg(target_os = "linux")]
+            RioEventType::Rio(RioEvent::PrepareUpdateOurioSettings) => {
+                let timer_id = TimerId::new(Topic::UpdateOurioSettings, 0);
+                let scheduled = self.scheduler.scheduled(timer_id);
+                if let Some(delay) = self.ourio_host.arm_settings_reload(scheduled) {
+                    let event = EventPayload::new(
+                        RioEventType::Rio(RioEvent::UpdateOurioSettings),
+                        window_id,
+                    );
+                    self.scheduler.schedule(event, delay, false, timer_id);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            RioEventType::Rio(RioEvent::UpdateOurioSettings) => {
+                if self.ourio_host.reload_settings() {
+                    for route in self.router.routes.values_mut() {
+                        route.window.screen.mark_dirty();
+                        route.request_redraw();
+                    }
                 }
             }
             RioEventType::Rio(RioEvent::ReportToAssistant(error)) => {

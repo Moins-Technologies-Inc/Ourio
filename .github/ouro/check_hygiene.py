@@ -25,7 +25,7 @@ from pathlib import Path
 
 MIN_TOOLCHAIN = (1, 100, 0)
 MAX_OWNED_LINES = 800
-OWNED_DIRS = ("docs/ourio", "scripts", ".github/ouro", "ourio")
+OWNED_DIRS = ("docs/ourio", "docs/wiki", "scripts", ".github/ouro", "ourio", "frontends/rioterm/src/ourio")
 OWNED_FILES = ("AGENTS.md",)
 
 _SEMVER_RE = re.compile(

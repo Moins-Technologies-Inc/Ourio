@@ -216,47 +216,6 @@ pub fn load_stack_config(path: &Path) -> Result<StackConfig, StackError> {
     parse_stack_config(&raw)
 }
 
-/// Loads a [`StackConfig`] from `path`, recovering to [`StackConfig::default`]
-/// if the file is missing or malformed.
-#[must_use]
-pub fn load_stack_config_or_default(path: &Path) -> StackConfig {
-    match load_stack_config(path) {
-        Ok(config) => config,
-        Err(StackError::ReadConfig { source, .. })
-            if source.kind() == ErrorKind::NotFound =>
-        {
-            StackConfig::default()
-        }
-        Err(StackError::ReadConfig { source, .. }) => {
-            tracing::warn!(
-                component = "stack-config",
-                file = "stack.toml",
-                error_kind = ?source.kind(),
-                "unreadable Ourio stack config; recovering to default mode"
-            );
-            StackConfig::default()
-        }
-        Err(StackError::ParseConfig { .. }) => {
-            tracing::warn!(
-                component = "stack-config",
-                file = "stack.toml",
-                error_kind = "parse",
-                "invalid Ourio stack config; recovering to default mode"
-            );
-            StackConfig::default()
-        }
-        Err(StackError::Materialize { source, .. }) => {
-            tracing::warn!(
-                component = "stack-config",
-                file = "stack.toml",
-                error_kind = ?source.kind(),
-                "failed to access Ourio stack config; recovering to default mode"
-            );
-            StackConfig::default()
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4,7 +4,13 @@
 //! `PlainFallback` recovery mode.
 
 pub mod render;
+pub mod settings_live;
+pub mod settings_notice;
+pub mod startup;
 pub mod startup_trace;
+#[cfg(test)]
+mod test_support;
+pub mod watcher;
 
 #[cfg(test)]
 use crate::mouse::{calculate_mouse_position, Mouse};
@@ -12,6 +18,7 @@ use ourio_host::{
     KeyEvent as OurioKeyEvent, KeyModifiers, LogicalKey, MouseButton as OurioMouseButton,
     MouseEventKind, MouseInputEvent, OurioHostRuntime, OverviewKey, WindowVisibility,
 };
+#[cfg(test)]
 use ourio_stack::EffectiveStackMode;
 use rio_backend::crosswords::pos::Pos;
 use rio_window::event::{
@@ -102,16 +109,22 @@ pub struct OurioFrontendHost {
     runtime: OurioHostRuntime,
     is_focused: bool,
     is_occluded: bool,
+    /// Settings store and directory watch; `None` in plain mode.
+    live_settings: Option<settings_live::LiveSettings>,
 }
 
 impl OurioFrontendHost {
-    /// Initialize the Linux frontend host from the resolved [`EffectiveStackMode`].
+    /// Initialize the Linux frontend host from the resolved [`EffectiveStackMode`]
+    /// with default settings and no settings store (start-up uses
+    /// [`OurioFrontendHost::from_startup`]).
+    #[cfg(test)]
     #[must_use]
     pub fn new(stack_mode: EffectiveStackMode) -> Self {
         Self {
             runtime: OurioHostRuntime::from_stack_mode(stack_mode),
             is_focused: true,
             is_occluded: false,
+            live_settings: None,
         }
     }
 
@@ -131,6 +144,12 @@ impl OurioFrontendHost {
     #[must_use]
     pub const fn runtime(&self) -> &OurioHostRuntime {
         &self.runtime
+    }
+
+    /// Return a mutable reference to the underlying [`OurioHostRuntime`].
+    #[cfg(test)]
+    pub fn runtime_mut(&mut self) -> &mut OurioHostRuntime {
+        &mut self.runtime
     }
 
     /// Forward a window resize in logical grid cells (`cols, rows`).
@@ -184,6 +203,11 @@ impl OurioFrontendHost {
     ) -> bool {
         if self.runtime.is_plain() {
             return false;
+        }
+        // Q4: any key press dismisses the settings notice line; the key is
+        // still handled and delivered as usual.
+        if state == ElementState::Pressed {
+            let _ = self.dismiss_settings_notice();
         }
 
         if state == ElementState::Pressed
@@ -330,8 +354,11 @@ impl OurioFrontendHost {
     /// Drain queued live `RenderFrame` payloads from the socket transport.
     ///
     /// Strict no-op returning `0` in `--plain` mode or when disconnected.
+    ///
+    /// A dismissed settings notice counts as one more, once, so the frame
+    /// that follows the key press is repainted without the line.
     pub fn drain_live_frames(&mut self) -> usize {
-        self.runtime.drain_live_frames()
+        self.runtime.drain_live_frames() + usize::from(self.take_notice_redraw())
     }
 
     /// Toggle the workspace switcher sidebar; no-op returning `false` in plain mode.

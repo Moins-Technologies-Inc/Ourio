@@ -124,4 +124,143 @@ pub enum SettingsError {
     /// Failed to render settings to TOML.
     #[error("failed to render settings TOML: {0}")]
     Render(#[from] toml::ser::Error),
+
+    /// The settings directory or file is a symlink or not a regular file
+    /// (E601).
+    #[error("refusing symlinked or non-regular Ourio settings path")]
+    UnsafePath,
+
+    /// The settings directory or file is owned by another user, or the
+    /// directory is writable by its group or by everyone.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_settings_adapter::SettingsError;
+    ///
+    /// let err = SettingsError::OwnerOrMode;
+    /// assert_eq!(err.code(), "settings_path_owner_or_mode");
+    /// assert!(err.is_unsafe_path());
+    /// ```
+    #[error("refusing Ourio settings path: wrong owner, or directory writable by others")]
+    OwnerOrMode,
+
+    /// The settings file is larger than the accepted limit.
+    #[error("Ourio settings file exceeds size limit")]
+    TooLarge,
+
+    /// The settings file is not valid UTF-8.
+    #[error("Ourio settings file is not valid UTF-8")]
+    InvalidUtf8,
+
+    /// Reading the settings file failed; only the error kind is kept.
+    #[error("cannot read Ourio settings ({0:?})")]
+    Io(std::io::ErrorKind),
+
+    /// The settings file is not valid settings TOML. Only the position is
+    /// kept: the parser message and the source line may echo file content.
+    #[error(
+        "Ourio settings file is not valid settings TOML (line {line}, column {column})"
+    )]
+    FileParse {
+        /// One-based line of the first rejected token.
+        line: usize,
+        /// One-based column (in characters) of the first rejected token.
+        column: usize,
+    },
+}
+
+impl SettingsError {
+    /// Stable, value-free error code for logs and notices.
+    ///
+    /// For [`SettingsError::Validation`] this is the code of the first
+    /// blocking diagnostic.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_settings_adapter::SettingsError;
+    ///
+    /// assert_eq!(SettingsError::UnsafePath.code(), "settings_path_unsafe");
+    /// assert_eq!(SettingsError::TooLarge.code(), "settings_file_too_large");
+    /// ```
+    #[must_use]
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Parse(_) | Self::FileParse { .. } => "settings_parse",
+            Self::Validation(diagnostics) => diagnostics
+                .iter()
+                .find(|d| d.severity == DiagnosticSeverity::Error)
+                .map_or("settings_validation", |d| d.code.as_str()),
+            Self::UnknownKey(_) => "settings_unknown_key",
+            Self::Render(_) => "settings_render",
+            Self::UnsafePath => "settings_path_unsafe",
+            Self::OwnerOrMode => "settings_path_owner_or_mode",
+            Self::TooLarge => "settings_file_too_large",
+            Self::InvalidUtf8 => "settings_invalid_utf8",
+            Self::Io(_) => "settings_io",
+        }
+    }
+
+    /// The setting key a validation error is about, for notices.
+    ///
+    /// Only schema keys are returned (they are fixed names, never file
+    /// content); parse errors and path errors have no key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_settings_adapter::{SettingsError, validate_toml};
+    ///
+    /// let err = validate_toml("[terminal.ourio.ui]\nsidebar_width_px = 9999\n")
+    ///     .expect_err("out of range");
+    /// assert_eq!(err.key(), Some("terminal.ourio.ui.sidebar_width_px"));
+    /// assert_eq!(SettingsError::TooLarge.key(), None);
+    /// ```
+    #[must_use]
+    pub fn key(&self) -> Option<&str> {
+        let Self::Validation(diagnostics) = self else {
+            return None;
+        };
+        diagnostics
+            .iter()
+            .find(|d| d.severity == DiagnosticSeverity::Error)
+            .map(|d| d.key.as_str())
+            .filter(|key| crate::schema::descriptor_for(key).is_some())
+    }
+
+    /// Returns `true` when the settings path was refused: the symlink and
+    /// regular-file checks ([`SettingsError::UnsafePath`]) or the ownership
+    /// and directory-mode checks ([`SettingsError::OwnerOrMode`]). Either
+    /// makes start-up fail closed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_settings_adapter::SettingsError;
+    ///
+    /// assert!(SettingsError::UnsafePath.is_unsafe_path());
+    /// assert!(SettingsError::OwnerOrMode.is_unsafe_path());
+    /// assert!(!SettingsError::TooLarge.is_unsafe_path());
+    /// ```
+    #[must_use]
+    pub const fn is_unsafe_path(&self) -> bool {
+        matches!(self, Self::UnsafePath | Self::OwnerOrMode)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_is_none_for_a_key_that_is_not_in_the_schema() {
+        let err = SettingsError::Validation(vec![ValidationDiagnostic::error(
+            "some_code",
+            "terminal.ourio.not_a.schema_key",
+            "message",
+        )]);
+        assert_eq!(err.key(), None, "only schema keys are ever shown");
+        assert_eq!(err.code(), "some_code");
+    }
 }

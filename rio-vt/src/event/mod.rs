@@ -141,6 +141,9 @@ pub enum RioEvent {
     PrepareRender(u64),
     PrepareRenderOnRoute(u64, usize),
     PrepareUpdateConfig,
+    /// Ourio `settings.toml` changed on disk; starts the reload debounce.
+    #[cfg(target_os = "linux")]
+    PrepareUpdateOurioSettings,
     /// New terminal content available.
     Render,
     /// A render asked for by a change made outside the parser on one
@@ -201,6 +204,9 @@ pub enum RioEvent {
     Hide,
     HideOtherApplications,
     UpdateConfig,
+    /// Ourio settings debounce elapsed; reload `settings.toml`.
+    #[cfg(target_os = "linux")]
+    UpdateOurioSettings,
     CreateWindow,
     ToggleQuake,
     CloseWindow,
@@ -390,6 +396,12 @@ impl Debug for RioEvent {
             RioEvent::MouseCursorDirty => write!(f, "MouseCursorDirty"),
             RioEvent::ResetTitle => write!(f, "ResetTitle"),
             RioEvent::PrepareUpdateConfig => write!(f, "PrepareUpdateConfig"),
+            #[cfg(target_os = "linux")]
+            RioEvent::PrepareUpdateOurioSettings => {
+                write!(f, "PrepareUpdateOurioSettings")
+            }
+            #[cfg(target_os = "linux")]
+            RioEvent::UpdateOurioSettings => write!(f, "UpdateOurioSettings"),
             RioEvent::PrepareRender(millis) => write!(f, "PrepareRender({millis})"),
             RioEvent::PrepareRenderOnRoute(millis, route) => {
                 write!(f, "PrepareRender({millis} on route {route})")

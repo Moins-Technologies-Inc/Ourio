@@ -9,6 +9,27 @@ use ourio_switcher::{
 };
 use ourio_workspace::WorkspaceRegistry;
 
+/// Window edge the workspace sidebar is docked to (`ui.sidebar_position`).
+///
+/// # Examples
+///
+/// ```
+/// use ourio_host::{SidebarDock, WorkspaceHostController};
+///
+/// assert_eq!(WorkspaceHostController::new().sidebar_dock(), SidebarDock::Left);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarDock {
+    /// Docked to the left window edge.
+    #[default]
+    Left,
+    /// Docked to the right window edge.
+    Right,
+}
+
+/// Default expanded sidebar width in logical pixels (`ui.sidebar_width_px`).
+const DEFAULT_SIDEBAR_WIDTH_PX: u16 = 220;
+
 /// Unified controller for workspace sidebar/overview navigation, scoped
 /// history search palette state, and Hermes resurrection hygiene policy.
 ///
@@ -26,6 +47,10 @@ use ourio_workspace::WorkspaceRegistry;
 pub struct WorkspaceHostController {
     registry: WorkspaceRegistry,
     sidebar: SidebarState,
+    sidebar_dock: SidebarDock,
+    sidebar_enabled: bool,
+    sidebar_width_px: u16,
+    overview_enabled: bool,
     overview: WorkspaceOverview,
     overview_open: bool,
     history_ui: HistorySearchUiState,
@@ -48,6 +73,10 @@ impl WorkspaceHostController {
         Self {
             registry: WorkspaceRegistry::new(),
             sidebar: SidebarState::new(SidebarMode::Hidden),
+            sidebar_dock: SidebarDock::Left,
+            sidebar_enabled: true,
+            sidebar_width_px: DEFAULT_SIDEBAR_WIDTH_PX,
+            overview_enabled: true,
             overview: WorkspaceOverview::from_snapshot(&SwitcherSnapshot::default()),
             overview_open: false,
             history_ui: HistorySearchUiState::new(
@@ -71,8 +100,126 @@ impl WorkspaceHostController {
         &mut self.registry
     }
 
+    /// Apply the live UI settings (`ui.sidebar_position`, `ui.sidebar_width_px`,
+    /// `ui.overview_grid`).
+    ///
+    /// `dock == None` is `sidebar_position = "hidden"`: the sidebar is closed
+    /// and [`Self::toggle_sidebar`] becomes a no-op. `overview_enabled == false`
+    /// closes an open overview and makes [`Self::toggle_overview`] a no-op.
+    /// Enabling either again never opens it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_host::{SidebarDock, SidebarMode, WorkspaceHostController};
+    ///
+    /// let mut ws = WorkspaceHostController::new();
+    /// ws.apply_ui_settings(Some(SidebarDock::Right), 320, true);
+    /// assert_eq!(ws.sidebar_dock(), SidebarDock::Right);
+    /// assert_eq!(ws.sidebar_width_px(), 320);
+    ///
+    /// ws.apply_ui_settings(None, 320, true);
+    /// assert_eq!(ws.toggle_sidebar(), SidebarMode::Hidden);
+    /// ```
+    pub fn apply_ui_settings(
+        &mut self,
+        dock: Option<SidebarDock>,
+        sidebar_width_px: u16,
+        overview_enabled: bool,
+    ) {
+        match dock {
+            Some(dock) => {
+                self.sidebar_dock = dock;
+                self.sidebar_enabled = true;
+            }
+            None => {
+                self.sidebar_enabled = false;
+                self.sidebar.set_mode(SidebarMode::Hidden);
+            }
+        }
+        self.sidebar_width_px = sidebar_width_px;
+        self.overview_enabled = overview_enabled;
+        if !overview_enabled {
+            self.overview_open = false;
+        }
+    }
+
+    /// Return the window edge the sidebar is docked to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_host::{SidebarDock, WorkspaceHostController};
+    ///
+    /// let mut ws = WorkspaceHostController::new();
+    /// assert_eq!(ws.sidebar_dock(), SidebarDock::Left);
+    /// ws.apply_ui_settings(Some(SidebarDock::Right), 220, true);
+    /// assert_eq!(ws.sidebar_dock(), SidebarDock::Right);
+    /// ```
+    #[must_use]
+    pub const fn sidebar_dock(&self) -> SidebarDock {
+        self.sidebar_dock
+    }
+
+    /// Return `false` when `ui.sidebar_position = "hidden"` disables the sidebar.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_host::{SidebarDock, WorkspaceHostController};
+    ///
+    /// let mut ws = WorkspaceHostController::new();
+    /// assert!(ws.sidebar_enabled());
+    /// ws.apply_ui_settings(None, 220, true);
+    /// assert!(!ws.sidebar_enabled());
+    /// ```
+    #[must_use]
+    pub const fn sidebar_enabled(&self) -> bool {
+        self.sidebar_enabled
+    }
+
+    /// Return the expanded sidebar width in logical pixels.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_host::{SidebarDock, WorkspaceHostController};
+    ///
+    /// let mut ws = WorkspaceHostController::new();
+    /// assert_eq!(ws.sidebar_width_px(), 220);
+    /// ws.apply_ui_settings(Some(SidebarDock::Left), 320, true);
+    /// assert_eq!(ws.sidebar_width_px(), 320);
+    /// ```
+    #[must_use]
+    pub const fn sidebar_width_px(&self) -> u16 {
+        self.sidebar_width_px
+    }
+
+    /// Return `false` when `ui.overview_grid = false` disables the overview.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_host::{SidebarDock, WorkspaceHostController};
+    ///
+    /// let mut ws = WorkspaceHostController::new();
+    /// assert!(ws.overview_enabled());
+    /// ws.apply_ui_settings(Some(SidebarDock::Left), 220, false);
+    /// assert!(!ws.overview_enabled());
+    /// assert!(!ws.toggle_overview());
+    /// ```
+    #[must_use]
+    pub const fn overview_enabled(&self) -> bool {
+        self.overview_enabled
+    }
+
     /// Cycle the sidebar presentation mode (`Hidden -> Expanded -> Compact -> Hidden`).
+    ///
+    /// A no-op returning [`SidebarMode::Hidden`] while the sidebar is disabled.
     pub fn toggle_sidebar(&mut self) -> SidebarMode {
+        if !self.sidebar_enabled {
+            return SidebarMode::Hidden;
+        }
         let next = match self.sidebar.mode() {
             SidebarMode::Hidden => SidebarMode::Expanded,
             SidebarMode::Expanded => SidebarMode::Compact,
@@ -101,7 +248,12 @@ impl WorkspaceHostController {
     }
 
     /// Toggle the workspace fuzzy overview overlay, returning the new open state.
+    ///
+    /// A no-op returning `false` while the overview is disabled.
     pub fn toggle_overview(&mut self) -> bool {
+        if !self.overview_enabled {
+            return false;
+        }
         self.overview_open = !self.overview_open;
         if self.overview_open {
             self.history_palette_open = false;

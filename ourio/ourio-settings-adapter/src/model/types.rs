@@ -183,7 +183,7 @@ impl Default for UiSettings {
     fn default() -> Self {
         Self {
             sidebar_position: SidebarPosition::Left,
-            sidebar_width_px: 240,
+            sidebar_width_px: 220,
             overview_grid: true,
             animations: true,
             reduced_motion: false,

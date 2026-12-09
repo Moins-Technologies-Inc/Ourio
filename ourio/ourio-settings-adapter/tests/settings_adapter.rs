@@ -89,7 +89,7 @@ fn defaults_enforce_od5_od8_and_stack_invariants() {
 
     // UI defaults
     assert_eq!(cfg.ui.sidebar_position, SidebarPosition::Left);
-    assert_eq!(cfg.ui.sidebar_width_px, 240);
+    assert_eq!(cfg.ui.sidebar_width_px, 220);
     assert!(cfg.ui.overview_grid);
     assert!(cfg.ui.animations);
     assert!(!cfg.ui.reduced_motion);
@@ -328,7 +328,7 @@ sidebar_width_px = 400
     let explanation =
         explain(&layers, "terminal.ourio.ui.sidebar_width_px").expect("known key");
     assert_eq!(explanation.winning_layer, LayerKind::CliOverride);
-    assert_eq!(explanation.default_value, SettingValue::Integer(240));
+    assert_eq!(explanation.default_value, SettingValue::Integer(220));
     assert_eq!(explanation.effective_value, SettingValue::Integer(400));
 
     let chain_layers: Vec<LayerKind> = explanation

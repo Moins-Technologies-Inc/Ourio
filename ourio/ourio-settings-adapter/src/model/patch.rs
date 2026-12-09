@@ -13,6 +13,7 @@ use super::types::{
 #[serde(default, deny_unknown_fields)]
 pub struct OurioSettingsPatch {
     /// Partial `terminal` namespace overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub terminal: Option<TerminalNamespacePatch>,
 }
 
@@ -21,6 +22,7 @@ pub struct OurioSettingsPatch {
 #[serde(default, deny_unknown_fields)]
 pub struct TerminalNamespacePatch {
     /// Partial `terminal.ourio.*` overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub ourio: Option<OurioNamespacePatch>,
 }
 
@@ -29,20 +31,28 @@ pub struct TerminalNamespacePatch {
 #[serde(default, deny_unknown_fields)]
 pub struct OurioNamespacePatch {
     /// Partial stack settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub stack: Option<StackSettingsPatch>,
     /// Partial UI settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub ui: Option<UiSettingsPatch>,
     /// Partial Zellij settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub zellij: Option<ZellijSettingsPatch>,
     /// Partial Atuin settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub atuin: Option<AtuinSettingsPatch>,
     /// Partial automation settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub automation: Option<AutomationSettingsPatch>,
     /// Partial OuroWarden settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub ourowarden: Option<OuroWardenSettingsPatch>,
     /// Partial recording settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub recording: Option<RecordingSettingsPatch>,
     /// Partial links settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub links: Option<LinksSettingsPatch>,
 }
 
@@ -68,6 +78,7 @@ pub struct UiSettingsPatch {
     /// Override for `ui.sidebar_position`.
     pub sidebar_position: Option<SidebarPosition>,
     /// Override for `ui.sidebar_width_px`.
+    #[serde(deserialize_with = "super::saturating_int")]
     pub sidebar_width_px: Option<u16>,
     /// Override for `ui.overview_grid`.
     pub overview_grid: Option<bool>,
@@ -166,10 +177,13 @@ pub struct AutomationSettingsPatch {
     /// Override for `automation.allow_control`.
     pub allow_control: Option<bool>,
     /// Override for `automation.max_frame_bytes`.
+    #[serde(deserialize_with = "super::saturating_int")]
     pub max_frame_bytes: Option<u32>,
     /// Override for `automation.io_timeout_ms`.
+    #[serde(deserialize_with = "super::saturating_int")]
     pub io_timeout_ms: Option<u64>,
     /// Override for `automation.max_connections`.
+    #[serde(deserialize_with = "super::saturating_int")]
     pub max_connections: Option<u16>,
 }
 
@@ -198,6 +212,7 @@ pub struct LinksSettingsPatch {
     /// Override for `links.enable_rio_compat_scheme`.
     pub enable_rio_compat_scheme: Option<bool>,
     /// Override for `links.max_uri_bytes`.
+    #[serde(deserialize_with = "super::saturating_int")]
     pub max_uri_bytes: Option<u32>,
 }
 

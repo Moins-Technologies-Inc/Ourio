@@ -24,6 +24,67 @@ pub use self::types::{
     WidgetsPolicy, ZellijMode, ZellijRenderMode, ZellijSettings,
 };
 
+/// Deserializes an optional settings table, refusing every other shape.
+///
+/// Serde-derived structs also deserialize from a sequence (positional
+/// fields). In a settings file that would let `terminal = [ ... ]` or
+/// `ui = ["right", 500]` set keys without naming them, so the namespaces and
+/// sections accept a TOML table only.
+pub(crate) fn table_only<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct TableOnly<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for TableOnly<T> {
+        type Value = Option<T>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a table")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+            T::deserialize(de::value::MapAccessDeserializer::new(map)).map(Some)
+        }
+    }
+
+    deserializer.deserialize_any(TableOnly(PhantomData))
+}
+
+/// Bounds an integer setting saturates to when a value does not fit its type.
+pub(crate) trait SaturatingBounds {
+    /// Used for a negative value.
+    const LOW: Self;
+    /// Used for a value above the type's maximum.
+    const HIGH: Self;
+}
+
+macro_rules! saturating_bounds {
+    ($($int:ty),*) => {$(
+        impl SaturatingBounds for $int {
+            const LOW: Self = <$int>::MIN;
+            const HIGH: Self = <$int>::MAX;
+        }
+    )*};
+}
+saturating_bounds!(u16, u32, u64);
+
+/// Deserializes an optional integer setting through `i64` (every TOML
+/// integer), so a value the field type cannot hold is not a key-less parse
+/// error: it saturates to the type's bound, which lies outside every
+/// validation range, and validation reports the key with its out-of-range
+/// code. The value itself never reaches an error text.
+pub(crate) fn saturating_int<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: TryFrom<i64> + SaturatingBounds,
+{
+    let wide = i64::deserialize(deserializer)?;
+    let bound = if wide < 0 { T::LOW } else { T::HIGH };
+    Ok(Some(T::try_from(wide).unwrap_or(bound)))
+}
+
 /// Explicit three-state overlay value for nullable settings in partial patches.
 ///
 /// Distinguishes leaving a field unchanged ([`PatchField::Unchanged`]),

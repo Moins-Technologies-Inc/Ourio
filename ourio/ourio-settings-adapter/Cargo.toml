@@ -10,6 +10,7 @@ description = "Typed settings schema and management adapter for Ourio, Zellij, a
 publish = false
 
 [dependencies]
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 toml = "0.8"
