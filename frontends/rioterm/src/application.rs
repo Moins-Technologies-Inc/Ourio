@@ -613,6 +613,8 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
             }
 
             RioEventType::Rio(RioEvent::TerminalDamaged(route_id)) => {
+                #[cfg(target_os = "linux")]
+                crate::ourio::startup_trace::on_child_damage_handled();
                 if self.config.renderer.strategy.is_event_based() {
                     if let Some(route) = self.router.routes.get_mut(&window_id) {
                         if self.config.renderer.disable_unfocused_render

@@ -487,6 +487,7 @@ impl VulkanContext {
                 .queue_present(self.queue, &present_info)
             {
                 Ok(suboptimal) => {
+                    crate::startup_trace::note_present();
                     if suboptimal {
                         self.needs_recreate = true;
                     }
