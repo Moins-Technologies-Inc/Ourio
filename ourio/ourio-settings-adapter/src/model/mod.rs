@@ -52,6 +52,39 @@ where
     deserializer.deserialize_any(TableOnly(PhantomData))
 }
 
+/// Bounds an integer setting saturates to when a value does not fit its type.
+pub(crate) trait SaturatingBounds {
+    /// Used for a negative value.
+    const LOW: Self;
+    /// Used for a value above the type's maximum.
+    const HIGH: Self;
+}
+
+macro_rules! saturating_bounds {
+    ($($int:ty),*) => {$(
+        impl SaturatingBounds for $int {
+            const LOW: Self = <$int>::MIN;
+            const HIGH: Self = <$int>::MAX;
+        }
+    )*};
+}
+saturating_bounds!(u16, u32, u64);
+
+/// Deserializes an optional integer setting through `i64` (every TOML
+/// integer), so a value the field type cannot hold is not a key-less parse
+/// error: it saturates to the type's bound, which lies outside every
+/// validation range, and validation reports the key with its out-of-range
+/// code. The value itself never reaches an error text.
+pub(crate) fn saturating_int<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: TryFrom<i64> + SaturatingBounds,
+{
+    let wide = i64::deserialize(deserializer)?;
+    let bound = if wide < 0 { T::LOW } else { T::HIGH };
+    Ok(Some(T::try_from(wide).unwrap_or(bound)))
+}
+
 /// Explicit three-state overlay value for nullable settings in partial patches.
 ///
 /// Distinguishes leaving a field unchanged ([`PatchField::Unchanged`]),

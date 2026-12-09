@@ -6,19 +6,47 @@
 //! metadata. Swapping the directory or the file for a symlink between two
 //! steps therefore cannot redirect the read (E601).
 //!
+//! The directory and the file must be owned by the effective user (the owner
+//! of `/proc/self`), and the directory must not be group- or world-writable;
+//! a file that is writable by others is read and flagged (owner question Q1).
+//!
 //! Without a mounted `/proc` the read fails with
 //! [`SettingsError::Io`] (`settings_io`); it never falls back to a path open.
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::error::SettingsError;
 
 /// Where the kernel exposes this process's open descriptors.
 const PROC_FD_ROOT: &str = "/proc/self/fd";
+/// Owned by the effective user of this process (owner question Q1).
+const PROC_SELF: &str = "/proc/self";
+/// Group- and world-write permission bits.
+const WRITABLE_BY_OTHERS: u32 = 0o022;
+
+/// The users that must own the directory and the file: in production both
+/// are the effective user.
+#[derive(Debug, Clone, Copy)]
+struct ExpectedOwners {
+    dir: u32,
+    file: u32,
+}
+
+/// The effective user as the owner of `/proc/self`, read without `unsafe`.
+/// Without a readable `/proc` this fails like the descriptor open does.
+fn effective_owners(proc_self: &Path) -> Result<ExpectedOwners, SettingsError> {
+    let uid = std::fs::metadata(proc_self)
+        .map_err(|_| SettingsError::Io(ErrorKind::Unsupported))?
+        .uid();
+    Ok(ExpectedOwners {
+        dir: uid,
+        file: uid,
+    })
+}
 
 /// Result of a guarded read.
 #[derive(Debug, PartialEq, Eq)]
@@ -26,21 +54,36 @@ pub(crate) enum GuardedRead {
     /// The directory or the file does not exist.
     Missing,
     /// The file is a regular file within the size limit, decoded as UTF-8.
-    Content(String),
+    Content {
+        /// The file content.
+        text: String,
+        /// The file is group- or world-writable (accepted, with a warning).
+        writable_by_others: bool,
+    },
 }
 
 /// Reads `dir/name`, refusing symlinks and non-regular files on both path
-/// components, files larger than `max_bytes`, and invalid UTF-8.
+/// components, a directory or file owned by another user, a group- or
+/// world-writable directory, files larger than `max_bytes`, and invalid
+/// UTF-8. Ownership and modes are checked on the open descriptors.
 pub(crate) fn read_guarded(
     dir: &Path,
     name: &str,
     max_bytes: u64,
 ) -> Result<GuardedRead, SettingsError> {
-    read_guarded_with(Path::new(PROC_FD_ROOT), dir, name, max_bytes, || {})
+    read_guarded_with(
+        Path::new(PROC_FD_ROOT),
+        || effective_owners(Path::new(PROC_SELF)),
+        dir,
+        name,
+        max_bytes,
+        || {},
+    )
 }
 
 fn read_guarded_with(
     proc_fd_root: &Path,
+    expected_owners: impl FnOnce() -> Result<ExpectedOwners, SettingsError>,
     dir: &Path,
     name: &str,
     max_bytes: u64,
@@ -53,6 +96,15 @@ fn read_guarded_with(
         return Ok(GuardedRead::Missing);
     };
     after_dir_open();
+    // Q1: the directory belongs to the effective user and only that user
+    // can create, replace or remove files in it.
+    let owners = expected_owners()?;
+    let dir_meta = dir_file
+        .metadata()
+        .map_err(|err| SettingsError::Io(err.kind()))?;
+    if dir_meta.uid() != owners.dir || dir_meta.mode() & WRITABLE_BY_OTHERS != 0 {
+        return Err(SettingsError::OwnerOrMode);
+    }
 
     let anchor = proc_fd_root.join(dir_file.as_raw_fd().to_string());
     let file = match OpenOptions::new()
@@ -78,12 +130,19 @@ fn read_guarded_with(
     if !meta.is_file() {
         return Err(SettingsError::UnsafePath);
     }
+    if meta.uid() != owners.file {
+        return Err(SettingsError::OwnerOrMode);
+    }
     if meta.len() > max_bytes {
         return Err(SettingsError::TooLarge);
     }
 
+    let writable_by_others = meta.mode() & WRITABLE_BY_OTHERS != 0;
     String::from_utf8(read_capped(file, max_bytes)?)
-        .map(GuardedRead::Content)
+        .map(|text| GuardedRead::Content {
+            text,
+            writable_by_others,
+        })
         .map_err(|_| SettingsError::InvalidUtf8)
 }
 
@@ -166,6 +225,188 @@ mod tests {
         }
     }
 
+    /// The production owner source.
+    fn own() -> Result<ExpectedOwners, SettingsError> {
+        effective_owners(Path::new(PROC_SELF))
+    }
+
+    fn content(text: &str, writable_by_others: bool) -> GuardedRead {
+        GuardedRead::Content {
+            text: text.to_owned(),
+            writable_by_others,
+        }
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("chmod");
+    }
+
+    /// `ourio/settings.toml` holding "genuine", directory 0700, file 0600.
+    fn ourio_with_file(scratch: &Scratch) -> PathBuf {
+        let ourio = scratch.0.join("ourio");
+        std::fs::create_dir(&ourio).expect("ourio dir");
+        chmod(&ourio, 0o700);
+        std::fs::write(ourio.join("settings.toml"), "genuine").expect("write");
+        chmod(&ourio.join("settings.toml"), 0o600);
+        ourio
+    }
+
+    fn read_as(
+        owners: Result<ExpectedOwners, SettingsError>,
+        ourio: &Path,
+    ) -> Result<GuardedRead, SettingsError> {
+        read_guarded_with(
+            Path::new(PROC_FD_ROOT),
+            || owners,
+            ourio,
+            "settings.toml",
+            1024,
+            || {},
+        )
+    }
+
+    #[test]
+    fn the_effective_user_is_the_owner_of_proc_self() {
+        let scratch = Scratch::new("euid");
+        let mine = std::fs::metadata(&scratch.0).expect("meta").uid();
+        let owners = own().expect("/proc/self");
+        assert_eq!((owners.dir, owners.file), (mine, mine));
+        assert!(matches!(
+            effective_owners(&scratch.0.join("no-proc-self")),
+            Err(SettingsError::Io(ErrorKind::Unsupported))
+        ));
+    }
+
+    #[test]
+    fn a_directory_owned_by_another_user_is_refused() {
+        let scratch = Scratch::new("dir-owner");
+        let ourio = ourio_with_file(&scratch);
+        let mine = own().expect("owners");
+        let other = mine.dir.wrapping_add(1);
+
+        let foreign_dir = ExpectedOwners { dir: other, ..mine };
+        assert!(matches!(
+            read_as(Ok(foreign_dir), &ourio),
+            Err(SettingsError::OwnerOrMode)
+        ));
+        assert_eq!(
+            read_as(Ok(mine), &ourio).expect("own"),
+            content("genuine", false)
+        );
+    }
+
+    #[test]
+    fn a_file_owned_by_another_user_is_refused() {
+        let scratch = Scratch::new("file-owner");
+        let ourio = ourio_with_file(&scratch);
+        let mine = own().expect("owners");
+        let foreign_file = ExpectedOwners {
+            file: mine.file.wrapping_add(1),
+            ..mine
+        };
+        assert!(matches!(
+            read_as(Ok(foreign_file), &ourio),
+            Err(SettingsError::OwnerOrMode)
+        ));
+        // The owner is checked before any byte is read or decoded: content
+        // that is not UTF-8 is refused for its owner, not for its bytes.
+        std::fs::write(ourio.join("settings.toml"), b"\xff").expect("write");
+        let result = read_as(Ok(foreign_file), &ourio);
+        assert!(
+            matches!(result, Err(SettingsError::OwnerOrMode)),
+            "{result:?}"
+        );
+        assert!(matches!(
+            read_as(Ok(mine), &ourio),
+            Err(SettingsError::InvalidUtf8)
+        ));
+        // A non-regular file of a foreign owner is refused as non-regular.
+        std::fs::remove_file(ourio.join("settings.toml")).expect("remove");
+        std::fs::create_dir(ourio.join("settings.toml")).expect("dir in place");
+        assert!(matches!(
+            read_as(Ok(foreign_file), &ourio),
+            Err(SettingsError::UnsafePath)
+        ));
+        std::fs::remove_dir(ourio.join("settings.toml")).expect("remove dir");
+        std::fs::write(ourio.join("settings.toml"), "genuine").expect("write");
+        // A missing file in an acceptable directory is still just missing.
+        std::fs::remove_file(ourio.join("settings.toml")).expect("remove");
+        assert_eq!(
+            read_as(Ok(foreign_file), &ourio).expect("missing"),
+            GuardedRead::Missing
+        );
+    }
+
+    #[test]
+    fn an_unknown_effective_user_fails_as_io_but_a_missing_directory_stays_missing() {
+        let scratch = Scratch::new("no-euid");
+        let ourio = ourio_with_file(&scratch);
+        let unknown = || Err(SettingsError::Io(ErrorKind::Unsupported));
+        let result = read_as(unknown(), &ourio);
+        assert!(
+            matches!(result, Err(SettingsError::Io(ErrorKind::Unsupported))),
+            "{result:?}"
+        );
+        assert_eq!(
+            read_as(unknown(), &scratch.0.join("absent")).expect("missing dir"),
+            GuardedRead::Missing
+        );
+    }
+
+    #[test]
+    fn a_group_or_world_writable_directory_is_refused() {
+        let scratch = Scratch::new("dir-mode");
+        let ourio = ourio_with_file(&scratch);
+        for mode in [0o770, 0o707, 0o720, 0o702, 0o777, 0o1777] {
+            chmod(&ourio, mode);
+            let result = read_guarded(&ourio, "settings.toml", 1024);
+            assert!(
+                matches!(result, Err(SettingsError::OwnerOrMode)),
+                "mode {mode:o}: {result:?}"
+            );
+            // Also when the file is absent: the directory itself is refused.
+            let result = read_guarded(&ourio, "stack.toml", 1024);
+            assert!(
+                matches!(result, Err(SettingsError::OwnerOrMode)),
+                "mode {mode:o}, absent file: {result:?}"
+            );
+        }
+        for mode in [0o700, 0o750, 0o755, 0o705] {
+            chmod(&ourio, mode);
+            assert_eq!(
+                read_guarded(&ourio, "settings.toml", 1024).expect("accepted"),
+                content("genuine", false),
+                "mode {mode:o}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_writable_by_others_is_read_and_flagged() {
+        let scratch = Scratch::new("file-mode");
+        let ourio = ourio_with_file(&scratch);
+        let file = ourio.join("settings.toml");
+        for (mode, flagged) in [
+            (0o600, false),
+            (0o640, false),
+            (0o644, false),
+            (0o664, true),
+            (0o646, true),
+            (0o620, true),
+            (0o602, true),
+            (0o666, true),
+        ] {
+            chmod(&file, mode);
+            assert_eq!(
+                read_guarded(&ourio, "settings.toml", 1024).expect("accepted"),
+                content("genuine", flagged),
+                "mode {mode:o}"
+            );
+        }
+    }
+
     #[test]
     fn directory_swapped_for_a_symlink_after_the_check_cannot_redirect_the_read() {
         let scratch = Scratch::new("dirswap");
@@ -180,6 +421,7 @@ mod tests {
 
         let read = read_guarded_with(
             Path::new(PROC_FD_ROOT),
+            own,
             &ourio,
             "settings.toml",
             1024,
@@ -189,7 +431,7 @@ mod tests {
             },
         )
         .expect("read stays anchored to the checked directory");
-        assert_eq!(read, GuardedRead::Content("genuine".to_owned()));
+        assert_eq!(read, content("genuine", false));
 
         // The next read starts at the path again and refuses the symlink.
         assert!(matches!(
@@ -210,6 +452,7 @@ mod tests {
 
         let result = read_guarded_with(
             Path::new(PROC_FD_ROOT),
+            own,
             &ourio,
             "settings.toml",
             1024,
@@ -309,7 +552,8 @@ mod tests {
         std::fs::write(ourio.join("settings.toml"), "genuine").expect("write");
         let no_proc = scratch.0.join("no-proc-here");
 
-        let result = read_guarded_with(&no_proc, &ourio, "settings.toml", 1024, || {});
+        let result =
+            read_guarded_with(&no_proc, own, &ourio, "settings.toml", 1024, || {});
         assert!(
             matches!(result, Err(SettingsError::Io(ErrorKind::Unsupported))),
             "{result:?}"
@@ -318,12 +562,12 @@ mod tests {
             assert_eq!(err.code(), "settings_io");
         }
         // Also when the file is absent: still not `Missing`.
-        let result = read_guarded_with(&no_proc, &ourio, "stack.toml", 1024, || {});
+        let result = read_guarded_with(&no_proc, own, &ourio, "stack.toml", 1024, || {});
         assert!(matches!(result, Err(SettingsError::Io(_))), "{result:?}");
         // With the real root the same calls work.
         assert_eq!(
             read_guarded(&ourio, "settings.toml", 1024).expect("real /proc"),
-            GuardedRead::Content("genuine".to_owned())
+            content("genuine", false)
         );
         assert_eq!(
             read_guarded(&ourio, "stack.toml", 1024).expect("real /proc"),

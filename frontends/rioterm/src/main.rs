@@ -343,6 +343,7 @@ fn apply_ourio_stack(
         rejection: decision.rejection,
         store: decision.store,
         file_present: decision.file_present,
+        file_writable_by_others: decision.file_writable_by_others,
     }
 }
 

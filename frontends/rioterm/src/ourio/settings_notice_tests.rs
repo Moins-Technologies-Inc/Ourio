@@ -96,7 +96,7 @@ fn file_removed_is_shown_only_on_a_present_to_absent_transition() {
     std::fs::remove_file(&path).expect("delete");
     assert!(host.reload_settings());
     assert_eq!(host.settings_notice(), Some(REMOVED), "present to absent");
-    assert_eq!(ui(&host).1, 240);
+    assert_eq!(ui(&host).1, 220);
 
     assert!(!host.reload_settings(), "still absent: nothing new");
     assert_eq!(host.settings_notice(), Some(REMOVED), "and still true");
@@ -225,6 +225,7 @@ fn startup_of(decision: crate::ourio::startup::StartupDecision) -> OurioStartup 
         rejection: decision.rejection,
         store: decision.store,
         file_present: decision.file_present,
+        file_writable_by_others: decision.file_writable_by_others,
     }
 }
 
@@ -248,7 +249,8 @@ fn a_stopped_watch_is_primary_and_never_clears_for_the_process() {
     assert_eq!(elevated_count(&host), Some(1));
 
     assert!(host.on_settings_dir_lost());
-    let stopped = "Live settings reload stopped (config directory removed); 1 elevated key(s) off safe defaults.";
+    // The defaults are back in force, so no elevated key is off its default.
+    let stopped = "Live settings reload stopped (config directory removed).";
     assert_eq!(host.settings_notice(), Some(stopped));
     assert!(!host.on_settings_dir_lost(), "already stopped: nothing new");
 
@@ -258,7 +260,7 @@ fn a_stopped_watch_is_primary_and_never_clears_for_the_process() {
     cfg.write("settings.toml", WIDTH_300);
     assert!(!host.reload_settings());
     assert_eq!(host.settings_notice(), Some(stopped));
-    assert!(host.runtime().settings().is_some_and(|settings| settings
+    assert!(host.runtime().settings().is_some_and(|settings| !settings
         .terminal
         .ourio
         .zellij

@@ -14,9 +14,13 @@
 //! form. Whenever N is above zero and elevated keys are not the primary
 //! text, the count is appended. A condition goes when it stops being true;
 //! the watch condition never does for the process.
+//! A settings file that is writable by other users is the last primary text
+//! and is never appended. A key press dismisses the line as it reads; it is
+//! shown again when its text changes, on any refused save, or when a reload
+//! newly moves an elevated key off its safe default.
 
 use ourio_host::ourio_settings_adapter::{
-    elevated_keys_off_default, OurioSettings, SettingsError,
+    elevated_keys_off_default, OurioSettings, SettingsError, WritableByOthers,
 };
 
 /// Longest banner line, in characters. The longest primary text (a rejection
@@ -25,6 +29,7 @@ use ourio_host::ourio_settings_adapter::{
 pub const NOTICE_MAX_CHARS: usize = 200;
 
 const UNSAFE_PATH_CODE: &str = "settings_path_unsafe";
+const OWNER_OR_MODE_CODE: &str = "settings_path_owner_or_mode";
 const ELEVATED_TAIL: &str = " elevated key(s) off safe defaults.";
 
 /// Why live reload is not running. Never cleared for the process.
@@ -74,8 +79,8 @@ impl Rejection {
 /// Everything that is currently true about the settings file and worth
 /// telling the user.
 ///
-/// A dismissal flag or an expiry time for the banner (an open owner question)
-/// belongs here as one field, checked at the top of [`NoticeState::text`].
+/// [`NoticeState::text`] is the full line; [`NoticeState::visible_text`] is
+/// what is shown once a key press has dismissed a line (Q4).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct NoticeState {
     /// Live reload is not running.
@@ -89,6 +94,12 @@ pub struct NoticeState {
     pub(crate) file_removed: bool,
     /// Elevated keys whose in-memory value is off its safe default now.
     pub(crate) elevated_count: usize,
+    /// Which of `settings.toml` and `stack.toml` are group- or
+    /// world-writable (Q1).
+    pub(crate) writable_by_others: WritableByOthers,
+    /// The line a key press dismissed; hidden until the text changes, a save
+    /// is refused, or an elevated key newly moves off its safe default (Q4, P2).
+    pub(crate) dismissed: Option<String>,
 }
 
 impl NoticeState {
@@ -110,9 +121,17 @@ impl NoticeState {
         }
     }
 
-    /// Records a refused reload.
+    /// Records a refused reload and clears any prior dismissal so a repeated
+    /// refusal with the same error code and text is shown again.
     pub(crate) fn reject(&mut self, err: &SettingsError) {
         self.rejection = Some(Rejection::of(err));
+        self.dismissed = None;
+    }
+
+    /// Clears any prior dismissal so the current line is shown again even if
+    /// its rendered text did not change.
+    pub(crate) fn clear_dismissal(&mut self) {
+        self.dismissed = None;
     }
 
     /// Records a successful load: the rejection ends, the loaded settings are
@@ -135,6 +154,34 @@ impl NoticeState {
         self.elevated_count = elevated_count;
     }
 
+    /// Q4: hides the line as it reads now. The conditions are untouched.
+    /// Returns `true` when a visible line was hidden.
+    pub(crate) fn dismiss(&mut self) -> bool {
+        let Some(text) = self.text() else {
+            return false;
+        };
+        if self.dismissed.as_deref() == Some(text.as_str()) {
+            return false;
+        }
+        self.dismissed = Some(text);
+        true
+    }
+
+    /// The line to show: [`Self::text`], unless that exact text was
+    /// dismissed. A different text (a new condition, a changed count, another
+    /// rejection) ends the dismissal.
+    pub(crate) fn visible_text(&mut self) -> Option<String> {
+        let text = self.text();
+        if self.dismissed != text {
+            self.dismissed = None;
+        }
+        if self.dismissed.is_some() {
+            None
+        } else {
+            text
+        }
+    }
+
     fn watch_text(watch: WatchCondition) -> &'static str {
         match watch {
             WatchCondition::Unavailable { watch_limit: true } => {
@@ -149,9 +196,24 @@ impl NoticeState {
         }
     }
 
+    fn writable_text(writable: WritableByOthers) -> &'static str {
+        match (writable.settings, writable.stack) {
+            (true, true) => {
+                "Ourio settings.toml and stack.toml are writable by other users"
+            }
+            (false, true) => "Ourio stack.toml is writable by other users",
+            (true, false) | (false, false) => {
+                "Ourio settings.toml is writable by other users"
+            }
+        }
+    }
+
     fn rejection_text(&self, rejection: &Rejection) -> String {
         if rejection.is_unsafe_path() {
             "Refusing symlinked or non-regular Ourio settings path".to_owned()
+        } else if rejection.code == OWNER_OR_MODE_CODE {
+            "Refusing Ourio settings path: wrong owner, or directory writable by others"
+                .to_owned()
         } else if self.defaults_in_force {
             format!(
                 "Ourio settings file rejected: {} (using defaults)",
@@ -187,6 +249,8 @@ impl NoticeState {
                 "Ourio settings: {} elevated key(s) off safe defaults (names in the log)",
                 self.elevated_count
             )
+        } else if self.writable_by_others.any() {
+            Self::writable_text(self.writable_by_others).to_owned()
         } else {
             return None;
         };

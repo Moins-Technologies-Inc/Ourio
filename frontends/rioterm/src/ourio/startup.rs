@@ -17,6 +17,7 @@ use std::path::Path;
 
 use ourio_host::ourio_settings_adapter::{
     resolve_layers, OurioSettings, SettingsStore, StackMode as SettingsStackMode,
+    WritableByOthers,
 };
 use ourio_stack::{
     BinaryProbe, EffectiveStackMode, LaunchEnv, LaunchPlan, ManagedPaths, StackConfig,
@@ -40,6 +41,8 @@ pub struct OurioStartup {
     pub store: Option<SettingsStore>,
     /// Whether `settings.toml` existed at the start-up load.
     pub file_present: bool,
+    /// Whether a settings file read at start-up is writable by other users.
+    pub file_writable_by_others: WritableByOthers,
 }
 
 impl OurioStartup {
@@ -54,6 +57,7 @@ impl OurioStartup {
             rejection: None,
             store: None,
             file_present: false,
+            file_writable_by_others: WritableByOthers::default(),
         }
     }
 }
@@ -75,6 +79,8 @@ pub struct StartupDecision {
     pub store: Option<SettingsStore>,
     /// Whether `settings.toml` existed (loaded or refused) at start-up.
     pub file_present: bool,
+    /// Whether a settings file read at start-up is writable by other users.
+    pub file_writable_by_others: WritableByOthers,
 }
 
 impl StartupDecision {
@@ -86,6 +92,7 @@ impl StartupDecision {
             rejection: None,
             store: None,
             file_present: false,
+            file_writable_by_others: WritableByOthers::default(),
         }
     }
 }
@@ -96,6 +103,7 @@ struct LoadedStartup {
     fail_closed: bool,
     rejection: Option<Rejection>,
     file_present: bool,
+    file_writable_by_others: WritableByOthers,
 }
 
 fn stack_config_of(settings: &OurioSettings) -> StackConfig {
@@ -111,7 +119,7 @@ impl LoadedStartup {
             component = COMPONENT,
             error_code,
             fallback = "plain-fallback",
-            "ourio_settings_symlink_refused"
+            "ourio_settings_path_refused"
         );
         Self {
             stack_config: StackConfig::default(),
@@ -122,6 +130,7 @@ impl LoadedStartup {
                 code: error_code.to_owned(),
             }),
             file_present: false,
+            file_writable_by_others: WritableByOthers::default(),
         }
     }
 
@@ -136,6 +145,7 @@ impl LoadedStartup {
             fail_closed: false,
             rejection,
             file_present,
+            file_writable_by_others: WritableByOthers::default(),
         }
     }
 }
@@ -154,7 +164,10 @@ fn load_startup_settings(store: &SettingsStore) -> LoadedStartup {
                 },
                 "ourio_settings_loaded"
             );
-            LoadedStartup::loaded(outcome.settings, None, outcome.file_present)
+            LoadedStartup {
+                file_writable_by_others: outcome.writable_by_others,
+                ..LoadedStartup::loaded(outcome.settings, None, outcome.file_present)
+            }
         }
         Err(err) if err.is_unsafe_path() => LoadedStartup::fail_closed(err.code()),
         Err(err) => {
@@ -237,6 +250,7 @@ pub fn decide_startup(
         rejection: loaded.rejection,
         store: Some(store),
         file_present: loaded.file_present,
+        file_writable_by_others: loaded.file_writable_by_others,
     }
 }
 

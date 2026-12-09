@@ -70,7 +70,8 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Filter likely secrets from recorded shell history.",
             sensitive: false,
-            apply_scope: ApplyScope::Live,
+            // Q6: stored only; wired later together with a confirmation path.
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Elevated,
         },
         DescSpec {

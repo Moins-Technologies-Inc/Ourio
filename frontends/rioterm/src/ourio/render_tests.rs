@@ -73,10 +73,10 @@ fn sidebar_rect_follows_dock_side_width_and_mode() {
 
     // ui.sidebar_position = "left": anchored at x = 0 with the set width.
     assert_eq!(
-        sidebar_rect(SidebarMode::Expanded, SidebarDock::Left, 240, 1000.0, 600.0),
-        Some((0.0, 0.0, 240.0, 600.0))
+        sidebar_rect(SidebarMode::Expanded, SidebarDock::Left, 220, 1000.0, 600.0),
+        Some((0.0, 0.0, 220.0, 600.0))
     );
-    // ui.sidebar_width_px replaces the former hardcoded 220.
+    // ui.sidebar_width_px replaces the former hardcoded width (220, now the default).
     assert_eq!(
         sidebar_rect(SidebarMode::Expanded, SidebarDock::Left, 640, 1000.0, 600.0),
         Some((0.0, 0.0, 640.0, 600.0))
@@ -104,7 +104,7 @@ fn sidebar_rect_follows_dock_side_width_and_mode() {
     // Hidden paints and occludes nothing, whatever the dock.
     for dock in [SidebarDock::Left, SidebarDock::Right] {
         assert_eq!(
-            sidebar_rect(SidebarMode::Hidden, dock, 240, 1000.0, 600.0),
+            sidebar_rect(SidebarMode::Hidden, dock, 220, 1000.0, 600.0),
             None
         );
     }

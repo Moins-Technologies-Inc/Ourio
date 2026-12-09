@@ -32,7 +32,7 @@ fn event(kind: EventKind, path: &str) -> Event {
 }
 
 #[test]
-fn classify_accepts_only_settings_toml_in_the_watched_directory() {
+fn classify_accepts_only_the_two_settings_files_in_the_watched_directory() {
     let dir = Path::new("/xdg/ourio");
     let data = EventKind::Modify(ModifyKind::Any);
     for kind in [
@@ -42,14 +42,29 @@ fn classify_accepts_only_settings_toml_in_the_watched_directory() {
         EventKind::Remove(RemoveKind::File),
         EventKind::Access(AccessKind::Close(AccessMode::Write)),
     ] {
+        for file in ["/xdg/ourio/settings.toml", "/xdg/ourio/stack.toml"] {
+            assert_eq!(
+                classify(&event(kind, file), dir),
+                Some(WatchSignal::SettingsChanged),
+                "{kind:?} {file}"
+            );
+        }
+    }
+    // A mode or owner change (`chmod`, `chown`) on either file.
+    let metadata = EventKind::Modify(ModifyKind::Metadata(
+        notify::event::MetadataKind::Permissions,
+    ));
+    for file in ["/xdg/ourio/settings.toml", "/xdg/ourio/stack.toml"] {
         assert_eq!(
-            classify(&event(kind, "/xdg/ourio/settings.toml"), dir),
+            classify(&event(metadata, file), dir),
             Some(WatchSignal::SettingsChanged),
-            "{kind:?}"
+            "{file}"
         );
     }
     for path in [
-        "/xdg/ourio/stack.toml",
+        "/xdg/ourio/stack.toml.bak",
+        "/xdg/ourio/zellij/stack.toml",
+        "/xdg/other/stack.toml",
         "/xdg/ourio/.settings.toml.tmp",
         "/xdg/ourio/settings.toml.bak",
         "/xdg/ourio/zellij/settings.toml",
@@ -141,7 +156,6 @@ fn deletion_is_detected_and_the_directory_stays_watched() {
 fn other_files_in_the_directory_cause_no_signal() {
     let cfg = ScratchConfig::new("others");
     let (_w, rx) = watch(&cfg);
-    cfg.write("stack.toml", "[stack]\nmode = \"plain\"\n");
     cfg.write("notes.txt", "hello");
     std::fs::create_dir(cfg.ourio_dir().join("zellij")).expect("mkdir");
     std::fs::write(cfg.ourio_dir().join("zellij").join("settings.toml"), "x")
@@ -165,4 +179,63 @@ fn starting_a_watch_on_a_missing_directory_is_an_error_not_a_panic() {
     let cfg = ScratchConfig::new("missingdir");
     let result = OurioSettingsWatcher::start(&cfg.ourio_dir(), |_| {});
     assert!(result.is_err());
+}
+
+#[test]
+fn classify_treats_a_metadata_change_of_the_directory_as_a_settings_change() {
+    use notify::event::{MetadataKind, RenameMode};
+
+    let dir = Path::new("/xdg/ourio");
+    for kind in [
+        MetadataKind::Permissions,
+        MetadataKind::Ownership,
+        MetadataKind::Any,
+    ] {
+        assert_eq!(
+            classify(
+                &event(EventKind::Modify(ModifyKind::Metadata(kind)), "/xdg/ourio"),
+                dir
+            ),
+            Some(WatchSignal::SettingsChanged),
+            "{kind:?}"
+        );
+    }
+    // Losing the directory keeps precedence over everything about it.
+    for kind in [
+        EventKind::Remove(RemoveKind::Folder),
+        EventKind::Remove(RemoveKind::Any),
+        EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+    ] {
+        assert_eq!(
+            classify(&event(kind, "/xdg/ourio"), dir),
+            Some(WatchSignal::DirectoryLost),
+            "{kind:?}"
+        );
+    }
+    // Only a metadata event, and only on the directory itself.
+    for kind in [
+        EventKind::Modify(ModifyKind::Any),
+        EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Any)),
+        EventKind::Create(CreateKind::Folder),
+        EventKind::Access(AccessKind::Close(AccessMode::Write)),
+    ] {
+        assert_eq!(classify(&event(kind, "/xdg/ourio"), dir), None, "{kind:?}");
+    }
+    let metadata = EventKind::Modify(ModifyKind::Metadata(MetadataKind::Permissions));
+    for path in [
+        "/xdg",
+        "/xdg/ourio/zellij",
+        "/xdg/ourio/other.toml",
+        "/xdg/other",
+    ] {
+        assert_eq!(classify(&event(metadata, path), dir), None, "{path}");
+    }
+}
+
+#[test]
+fn a_write_to_stack_toml_reaches_the_watcher() {
+    let cfg = ScratchConfig::new("stack-write");
+    let (_w, rx) = watch(&cfg);
+    cfg.write("stack.toml", "[stack]\nmode = \"plain\"\n");
+    assert_eq!(rx.recv_timeout(DEADLINE), Ok(WatchSignal::SettingsChanged));
 }

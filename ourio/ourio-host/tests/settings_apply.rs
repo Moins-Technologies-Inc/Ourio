@@ -73,7 +73,7 @@ fn start_up_settings_are_applied_and_the_sidebar_starts_hidden() -> TestResult {
     let ws = default_runtime.workspace().ok_or("active")?;
     assert_eq!(ws.sidebar_mode(), SidebarMode::Hidden);
     assert_eq!(ws.sidebar_dock(), SidebarDock::Left);
-    assert_eq!(ws.sidebar_width_px(), 240);
+    assert_eq!(ws.sidebar_width_px(), 220);
     Ok(())
 }
 
@@ -111,7 +111,7 @@ fn sidebar_position_and_width_apply_live_without_reopening() -> TestResult {
     assert_eq!(ws.sidebar_dock(), SidebarDock::Left);
     assert_eq!(
         ws.sidebar_width_px(),
-        240,
+        220,
         "an omitted key returns to its default"
     );
     Ok(())
@@ -206,35 +206,43 @@ fn animations_and_reduced_motion_drive_the_transition_engine() -> TestResult {
 }
 
 #[test]
-fn secrets_filter_updates_the_runner_privacy_live() -> TestResult {
+fn secrets_filter_is_stored_but_not_applied_to_the_runner() -> TestResult {
+    // Q6: stored only in this slice; wired later with a confirmation path.
     let mut runtime = active();
-    assert!(
+    let redacting = |runtime: &OurioHostRuntime| {
         runtime
             .runner()
-            .ok_or("active")?
-            .privacy()
-            .redact_secret_commands
-    );
+            .map(|runner| runner.privacy().redact_secret_commands)
+    };
+    assert_eq!(redacting(&runtime), Some(true));
 
     let mut settings = OurioSettings::default();
     settings.terminal.ourio.atuin.secrets_filter = false;
-    runtime.apply_settings_update(settings);
+    let changes = runtime.apply_settings_update(settings);
+    assert_eq!(changes.len(), 1, "the value is stored and reported");
     assert!(
         !runtime
-            .runner()
+            .settings()
             .ok_or("active")?
-            .privacy()
-            .redact_secret_commands
+            .terminal
+            .ourio
+            .atuin
+            .secrets_filter
+    );
+    assert_eq!(
+        redacting(&runtime),
+        Some(true),
+        "the running filter is not switched off by a file edit"
     );
 
-    runtime.apply_settings_update(OurioSettings::default());
-    assert!(
-        runtime
-            .runner()
-            .ok_or("active")?
-            .privacy()
-            .redact_secret_commands
+    // Not at start-up either.
+    let mut settings = OurioSettings::default();
+    settings.terminal.ourio.atuin.secrets_filter = false;
+    let start = OurioHostRuntime::from_stack_mode_with_settings(
+        EffectiveStackMode::FullStack,
+        settings,
     );
+    assert_eq!(redacting(&start), Some(true));
     Ok(())
 }
 
@@ -321,7 +329,7 @@ fn plain_and_plain_fallback_runtimes_ignore_settings_entirely() {
 fn workspace_controller_defaults_match_the_default_settings() {
     let ws = WorkspaceHostController::new();
     assert_eq!(ws.sidebar_dock(), SidebarDock::Left);
-    assert_eq!(ws.sidebar_width_px(), 240);
+    assert_eq!(ws.sidebar_width_px(), 220);
     assert!(ws.sidebar_enabled());
     assert!(ws.overview_enabled());
 }

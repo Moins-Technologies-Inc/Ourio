@@ -28,7 +28,7 @@ pub enum SidebarDock {
 }
 
 /// Default expanded sidebar width in logical pixels (`ui.sidebar_width_px`).
-const DEFAULT_SIDEBAR_WIDTH_PX: u16 = 240;
+const DEFAULT_SIDEBAR_WIDTH_PX: u16 = 220;
 
 /// Unified controller for workspace sidebar/overview navigation, scoped
 /// history search palette state, and Hermes resurrection hygiene policy.
@@ -153,7 +153,7 @@ impl WorkspaceHostController {
     ///
     /// let mut ws = WorkspaceHostController::new();
     /// assert_eq!(ws.sidebar_dock(), SidebarDock::Left);
-    /// ws.apply_ui_settings(Some(SidebarDock::Right), 240, true);
+    /// ws.apply_ui_settings(Some(SidebarDock::Right), 220, true);
     /// assert_eq!(ws.sidebar_dock(), SidebarDock::Right);
     /// ```
     #[must_use]
@@ -170,7 +170,7 @@ impl WorkspaceHostController {
     ///
     /// let mut ws = WorkspaceHostController::new();
     /// assert!(ws.sidebar_enabled());
-    /// ws.apply_ui_settings(None, 240, true);
+    /// ws.apply_ui_settings(None, 220, true);
     /// assert!(!ws.sidebar_enabled());
     /// ```
     #[must_use]
@@ -186,7 +186,7 @@ impl WorkspaceHostController {
     /// use ourio_host::{SidebarDock, WorkspaceHostController};
     ///
     /// let mut ws = WorkspaceHostController::new();
-    /// assert_eq!(ws.sidebar_width_px(), 240);
+    /// assert_eq!(ws.sidebar_width_px(), 220);
     /// ws.apply_ui_settings(Some(SidebarDock::Left), 320, true);
     /// assert_eq!(ws.sidebar_width_px(), 320);
     /// ```
@@ -204,7 +204,7 @@ impl WorkspaceHostController {
     ///
     /// let mut ws = WorkspaceHostController::new();
     /// assert!(ws.overview_enabled());
-    /// ws.apply_ui_settings(Some(SidebarDock::Left), 240, false);
+    /// ws.apply_ui_settings(Some(SidebarDock::Left), 220, false);
     /// assert!(!ws.overview_enabled());
     /// assert!(!ws.toggle_overview());
     /// ```

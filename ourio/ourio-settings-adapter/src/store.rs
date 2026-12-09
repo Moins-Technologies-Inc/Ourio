@@ -77,6 +77,7 @@ const SYNC_TOKEN_FIELD: &str = "sync_token";
 ///     vec!["terminal.ourio.zellij.default_layout".to_owned()]
 /// );
 /// assert!(outcome.elevated_off_default_keys.is_empty());
+/// assert!(!outcome.writable_by_others.any());
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReloadOutcome {
@@ -94,6 +95,36 @@ pub struct ReloadOutcome {
     pub elevated_off_default_keys: Vec<String>,
     /// `false` when `settings.toml` does not exist (defaults are in force).
     pub file_present: bool,
+    /// Which of the two files are group- or world-writable: such a file is
+    /// accepted and a warning is logged.
+    pub writable_by_others: WritableByOthers,
+}
+
+/// Which settings files are writable by their group or by everyone.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_settings_adapter::WritableByOthers;
+///
+/// assert!(!WritableByOthers::default().any());
+/// let stack_only = WritableByOthers { settings: false, stack: true };
+/// assert!(stack_only.any());
+/// ```
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WritableByOthers {
+    /// `settings.toml` is writable by others.
+    pub settings: bool,
+    /// `stack.toml` is writable by others.
+    pub stack: bool,
+}
+
+impl WritableByOthers {
+    /// `true` when either file is writable by others.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.settings || self.stack
+    }
 }
 
 /// Reader for the Ourio settings file and its `stack.toml` fallback.
@@ -194,6 +225,8 @@ impl SettingsStore {
     ///
     /// - [`SettingsError::UnsafePath`] when the directory, `settings.toml` or
     ///   `stack.toml` is a symlink or not a regular file;
+    /// - [`SettingsError::OwnerOrMode`] when one of them is owned by another
+    ///   user, or when the directory is group- or world-writable;
     /// - [`SettingsError::TooLarge`], [`SettingsError::InvalidUtf8`],
     ///   [`SettingsError::Io`] or [`SettingsError::FileParse`] for an
     ///   unreadable or malformed `settings.toml`;
@@ -215,7 +248,7 @@ impl SettingsStore {
         &self,
         cli_override: Option<ConfigLayer>,
     ) -> Result<Vec<ConfigLayer>, SettingsError> {
-        Ok(self.read_layers(cli_override)?.0)
+        Ok(self.read_layers(cli_override)?.layers)
     }
 
     /// Reads only the `stack.toml` fallback layer, for a start-up that had to
@@ -226,7 +259,9 @@ impl SettingsStore {
     /// # Errors
     ///
     /// Returns [`SettingsError::UnsafePath`] when the directory or
-    /// `stack.toml` is a symlink or not a regular file.
+    /// `stack.toml` is a symlink or not a regular file, and
+    /// [`SettingsError::OwnerOrMode`] when one of them is owned by another
+    /// user or the directory is group- or world-writable.
     ///
     /// # Examples
     ///
@@ -239,14 +274,25 @@ impl SettingsStore {
     /// assert!(layer.is_none());
     /// ```
     pub fn stack_fallback_layer(&self) -> Result<Option<ConfigLayer>, SettingsError> {
-        let content = match read_guarded(
+        Ok(self.read_stack_fallback()?.0)
+    }
+
+    /// The `stack.toml` layer and whether that file is writable by others.
+    fn read_stack_fallback(&self) -> Result<(Option<ConfigLayer>, bool), SettingsError> {
+        let (content, writable) = match read_guarded(
             &self.config_dir,
             STACK_FALLBACK_FILE_NAME,
             MAX_SETTINGS_FILE_BYTES,
         ) {
-            Ok(GuardedRead::Missing) => return Ok(None),
-            Ok(GuardedRead::Content(content)) => content,
-            Err(SettingsError::UnsafePath) => return Err(SettingsError::UnsafePath),
+            Ok(GuardedRead::Missing) => return Ok((None, false)),
+            Ok(GuardedRead::Content {
+                text,
+                writable_by_others,
+            }) => (
+                text,
+                warn_if_writable_by_others(STACK_FALLBACK_FILE_NAME, writable_by_others),
+            ),
+            Err(err) if err.is_unsafe_path() => return Err(err),
             Err(err) => {
                 tracing::warn!(
                     component = "settings-store",
@@ -254,7 +300,7 @@ impl SettingsStore {
                     error_code = err.code(),
                     "ourio_settings_stack_fallback_ignored"
                 );
-                return Ok(None);
+                return Ok((None, false));
             }
         };
         let Ok(parsed) = toml::from_str::<StackFile>(&content) else {
@@ -264,17 +310,18 @@ impl SettingsStore {
                 error_code = "settings_parse",
                 "ourio_settings_stack_fallback_ignored"
             );
-            return Ok(None);
+            return Ok((None, writable));
         };
         let mode = match parsed.stack.mode {
             StackFileMode::Default => StackMode::Default,
             StackFileMode::Plain => StackMode::Plain,
         };
-        Ok(Some(ConfigLayer::new(
+        let layer = ConfigLayer::new(
             LayerKind::User,
             STACK_FALLBACK_FILE_NAME,
             stack_mode_patch(mode),
-        )))
+        );
+        Ok((Some(layer), writable))
     }
 
     /// Loads and validates the effective settings.
@@ -334,7 +381,11 @@ impl SettingsStore {
         let span = tracing::debug_span!("ourio_settings_load_and_validate");
         let _entered = span.enter();
 
-        let (layers, file_present) = self.read_layers(None)?;
+        let LayersRead {
+            layers,
+            file_present,
+            writable_by_others,
+        } = self.read_layers(None)?;
         let settings = resolve_layers(&layers);
         let diagnostics = validate(&settings)?;
         let changed = diff_settings(previous, &settings);
@@ -379,24 +430,34 @@ impl SettingsStore {
             restart_required_keys,
             elevated_off_default_keys,
             file_present,
+            writable_by_others,
         })
     }
 
     fn read_layers(
         &self,
         cli_override: Option<ConfigLayer>,
-    ) -> Result<(Vec<ConfigLayer>, bool), SettingsError> {
+    ) -> Result<LayersRead, SettingsError> {
+        let mut writable_by_others = WritableByOthers::default();
         let user_patch = match read_guarded(
             &self.config_dir,
             SETTINGS_FILE_NAME,
             MAX_SETTINGS_FILE_BYTES,
         )? {
             GuardedRead::Missing => None,
-            GuardedRead::Content(content) => Some(parse_settings_file(&content)?),
+            GuardedRead::Content {
+                text,
+                writable_by_others: writable,
+            } => {
+                writable_by_others.settings =
+                    warn_if_writable_by_others(SETTINGS_FILE_NAME, writable);
+                Some(parse_settings_file(&text)?)
+            }
         };
         // Always read: a symlinked `stack.toml` is refused even when
         // `settings.toml` sets the mode itself.
-        let stack_layer = self.stack_fallback_layer()?;
+        let (stack_layer, stack_writable) = self.read_stack_fallback()?;
+        writable_by_others.stack = stack_writable;
 
         let file_present = user_patch.is_some();
         let settings_sets_mode = user_patch.as_ref().is_some_and(patch_sets_stack_mode);
@@ -413,8 +474,32 @@ impl SettingsStore {
         if let Some(layer) = cli_override {
             layers.push(layer);
         }
-        Ok((layers, file_present))
+        Ok(LayersRead {
+            layers,
+            file_present,
+            writable_by_others,
+        })
     }
+}
+
+struct LayersRead {
+    layers: Vec<ConfigLayer>,
+    file_present: bool,
+    writable_by_others: WritableByOthers,
+}
+
+/// Q1: a group- or world-writable file in an acceptable directory is read,
+/// with a warning that names the file by its fixed name only (no path).
+fn warn_if_writable_by_others(file: &'static str, writable: bool) -> bool {
+    if writable {
+        tracing::warn!(
+            component = "settings-store",
+            file,
+            error_code = "settings_file_writable_by_others",
+            "ourio_settings_file_writable_by_others"
+        );
+    }
+    writable
 }
 
 #[derive(Deserialize)]

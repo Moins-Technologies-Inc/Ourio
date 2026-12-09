@@ -78,6 +78,7 @@ pub struct UiSettingsPatch {
     /// Override for `ui.sidebar_position`.
     pub sidebar_position: Option<SidebarPosition>,
     /// Override for `ui.sidebar_width_px`.
+    #[serde(deserialize_with = "super::saturating_int")]
     pub sidebar_width_px: Option<u16>,
     /// Override for `ui.overview_grid`.
     pub overview_grid: Option<bool>,
@@ -176,10 +177,13 @@ pub struct AutomationSettingsPatch {
     /// Override for `automation.allow_control`.
     pub allow_control: Option<bool>,
     /// Override for `automation.max_frame_bytes`.
+    #[serde(deserialize_with = "super::saturating_int")]
     pub max_frame_bytes: Option<u32>,
     /// Override for `automation.io_timeout_ms`.
+    #[serde(deserialize_with = "super::saturating_int")]
     pub io_timeout_ms: Option<u64>,
     /// Override for `automation.max_connections`.
+    #[serde(deserialize_with = "super::saturating_int")]
     pub max_connections: Option<u16>,
 }
 
@@ -208,6 +212,7 @@ pub struct LinksSettingsPatch {
     /// Override for `links.enable_rio_compat_scheme`.
     pub enable_rio_compat_scheme: Option<bool>,
     /// Override for `links.max_uri_bytes`.
+    #[serde(deserialize_with = "super::saturating_int")]
     pub max_uri_bytes: Option<u32>,
 }
 

@@ -81,7 +81,7 @@ fn ui_descriptors() -> Vec<DescSpec> {
             key: "terminal.ourio.ui.sidebar_width_px",
             breadcrumb: BREADCRUMB_UI,
             value_type: ValueType::Integer,
-            default_value: SettingValue::Integer(240),
+            default_value: SettingValue::Integer(220),
             constraint: Constraint::IntRange { min: 120, max: 640 },
             description: "Workspace switcher sidebar width in logical pixels.",
             sensitive: false,

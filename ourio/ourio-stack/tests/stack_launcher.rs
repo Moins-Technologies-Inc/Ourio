@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use ourio_stack::{
     BinaryProbe, EffectiveStackMode, LaunchEnv, ManagedPaths, PathBinaryProbe,
     StackConfig, StackError, StackMode, StackWarning, load_stack_config,
-    load_stack_config_or_default, materialize_defaults, parse_stack_config,
-    resolve_launch_plan, resolve_ourio_config_dir,
+    materialize_defaults, parse_stack_config, resolve_launch_plan,
+    resolve_ourio_config_dir,
 };
 use tempfile::TempDir;
 
@@ -533,7 +533,7 @@ fn missing_both_binaries_falls_back_with_both_warnings() {
 }
 
 #[test]
-fn malformed_stack_config_reports_error_and_recovers_to_default() -> TestResult {
+fn malformed_or_missing_stack_config_is_an_error_of_the_strict_loader() -> TestResult {
     let tmp = TempDir::new()?;
     let bad_path = tmp.path().join("stack.toml");
     fs::write(&bad_path, "[stack]\nmode = \"not-a-valid-mode\"\n")?;
@@ -541,12 +541,18 @@ fn malformed_stack_config_reports_error_and_recovers_to_default() -> TestResult 
     let err = load_stack_config(&bad_path);
     assert!(matches!(err, Err(StackError::ParseConfig { .. })));
 
-    let recovered = load_stack_config_or_default(&bad_path);
-    assert_eq!(recovered.mode(), StackMode::Default);
-
+    // There is no silently recovering loader any more (Q3): a missing file
+    // is an error of the strict loader as well.
     let missing_path = tmp.path().join("does-not-exist.toml");
-    let missing_recovered = load_stack_config_or_default(&missing_path);
-    assert_eq!(missing_recovered.mode(), StackMode::Default);
+    let missing = load_stack_config(&missing_path);
+    assert!(
+        matches!(
+            missing,
+            Err(StackError::ReadConfig { ref source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound
+        ),
+        "{missing:?}"
+    );
     Ok(())
 }
 

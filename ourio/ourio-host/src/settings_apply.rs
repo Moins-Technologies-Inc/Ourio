@@ -3,8 +3,9 @@
 //! Keys wired here take effect in running windows the moment a reload
 //! succeeds: `ui.sidebar_position`, `ui.sidebar_width_px`, `ui.overview_grid`
 //! (visible in the frontend), and `ui.animations`, `ui.reduced_motion`,
-//! `atuin.secrets_filter`, `links.*` (host controllers). Every other key is
-//! only swapped into the in-memory settings until its feature wires it.
+//! `links.*` (host controllers). Every other key is only swapped into the
+//! in-memory settings until its feature wires it; `atuin.secrets_filter` is
+//! one of them and will be wired together with a confirmation path (Q6).
 
 use ourio_links::DeepLinkPolicy;
 use ourio_settings_adapter::{
@@ -37,10 +38,6 @@ pub(crate) fn apply_wired_keys(active: &mut ActiveHostState) {
             desktop_reduced_motion: false,
         });
     }
-
-    let mut privacy = active.runner.privacy().clone();
-    privacy.redact_secret_commands = cfg.atuin.secrets_filter;
-    active.runner.update_privacy(privacy);
 
     active.deep_link_policy = DeepLinkPolicy {
         enable_ourio_scheme: cfg.links.enable_ourio_scheme,

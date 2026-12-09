@@ -226,3 +226,38 @@ fn an_elevated_key_already_off_default_is_not_logged_again_on_reload() {
     });
     assert!(!logs.contains(ELEVATED_EVENT), "{logs}");
 }
+
+const WRITABLE_EVENT: &str = "ourio_settings_file_writable_by_others";
+
+#[test]
+fn a_file_writable_by_others_is_logged_by_code_and_file_name_without_a_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cfg = ScratchConfig::new("writable-log");
+    let file = cfg.write(
+        "settings.toml",
+        b"[terminal.ourio.ui]\nsidebar_width_px = 300\n",
+    );
+    let store = SettingsStore::new(cfg.ourio_dir());
+
+    let quiet = captured(|| {
+        let _ = store.load();
+    });
+    assert!(!quiet.contains(WRITABLE_EVENT), "{quiet}");
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o664))
+        .expect("chmod");
+    let logs = captured(|| {
+        let _ = store.load();
+    });
+    let line = logs
+        .lines()
+        .find(|line| line.contains(WRITABLE_EVENT))
+        .unwrap_or_else(|| panic!("no warning in: {logs}"));
+    assert!(line.starts_with("[WARN "), "{line}");
+    assert!(line.contains("settings_file_writable_by_others"), "{line}");
+    assert!(line.contains("settings.toml"), "{line}");
+    let root = cfg.root().to_string_lossy().into_owned();
+    assert!(!logs.contains(&root), "no path in any line: {logs}");
+    assert!(!logs.contains("300"), "no value: {logs}");
+}

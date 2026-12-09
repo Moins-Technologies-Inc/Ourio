@@ -64,7 +64,7 @@ fn a_start_up_rejection_with_a_watch_that_cannot_start_says_both() {
     // says why: live reload is unavailable.
     cfg.write("settings.toml", WIDTH_300);
     assert_eq!(text(&host), expected);
-    assert_eq!(ui(&host).1, 240, "defaults stay in force until a restart");
+    assert_eq!(ui(&host).1, 220, "defaults stay in force until a restart");
 }
 
 // A2 ------------------------------------------------------------------
@@ -84,7 +84,7 @@ fn using_defaults_is_said_for_as_long_as_no_file_has_loaded() {
         "Ourio settings file rejected: settings_parse (using defaults).",
         "a different error does not make 'kept previous settings' true"
     );
-    assert_eq!(ui(&host).1, 240);
+    assert_eq!(ui(&host).1, 220);
 
     cfg.write("settings.toml", OUT_OF_RANGE);
     let _ = host.reload_settings();
@@ -116,7 +116,7 @@ fn absent_at_start_then_an_invalid_file_says_using_defaults() {
         "Ourio settings file rejected: settings_parse (using defaults).",
         "no file has loaded since start: the defaults are in force"
     );
-    assert_eq!(ui(&host).1, 240);
+    assert_eq!(ui(&host).1, 220);
 
     // A file that loads ends it.
     cfg.write("settings.toml", WIDTH_300);
@@ -169,17 +169,20 @@ fn an_invalid_save_cannot_hide_the_elevated_count() {
 }
 
 #[test]
-fn losing_the_directory_cannot_hide_the_elevated_count() {
+fn losing_the_directory_reverts_the_elevated_keys_so_the_count_is_zero() {
+    // Q5: the directory is gone, the defaults are in force, and no elevated
+    // key is off its default any more. The count is not hidden: it is zero.
     let cfg = ScratchConfig::new("r4-elevated-lost");
     cfg.write("settings.toml", OSC52);
     let mut host = started_host(&cfg);
     assert!(host.on_settings_dir_lost());
+    assert_eq!(text(&host), format!("{STOPPED}."));
     assert_eq!(
-        text(&host),
-        format!("{STOPPED}; 1 elevated key(s) off safe defaults.")
+        host.runtime().settings(),
+        Some(&ourio_host::ourio_settings_adapter::OurioSettings::default())
     );
 
-    // With a rejection as well: all three conditions in one line.
+    // With a rejection as well: the watch and the rejection in one line.
     let cfg = ScratchConfig::new("r4-elevated-all");
     cfg.write("settings.toml", OSC52);
     let mut host = started_host(&cfg);
@@ -188,9 +191,7 @@ fn losing_the_directory_cannot_hide_the_elevated_count() {
     assert!(host.on_settings_dir_lost());
     assert_eq!(
         text(&host),
-        format!(
-            "{STOPPED}; last file rejected: settings_parse; 1 elevated key(s) off safe defaults."
-        )
+        format!("{STOPPED}; last file rejected: settings_parse.")
     );
 }
 
@@ -235,7 +236,7 @@ fn a_lost_timer_recovers_on_the_next_save() {
 // A6 ------------------------------------------------------------------
 
 #[test]
-fn a_late_reload_after_the_directory_is_lost_keeps_the_last_settings() {
+fn a_late_reload_after_the_directory_is_lost_does_nothing() {
     let cfg = ScratchConfig::new("r4-late-reload");
     cfg.write("settings.toml", WIDTH_300);
     let mut host = started_host(&cfg);
@@ -244,12 +245,17 @@ fn a_late_reload_after_the_directory_is_lost_keeps_the_last_settings() {
     std::fs::remove_dir_all(cfg.ourio_dir()).expect("remove dir");
     assert!(host.on_settings_dir_lost());
     let before = text(&host);
+    assert_eq!(
+        ui(&host).1,
+        220,
+        "Q5: losing the directory reverts the live keys"
+    );
 
     assert!(
         !host.reload_settings(),
         "a reload queued before the loss must do nothing"
     );
-    assert_eq!(ui(&host).1, 300, "the last settings stay in force");
+    assert_eq!(ui(&host).1, 220, "the defaults stay in force");
     assert_eq!(text(&host), before);
     assert_eq!(before, format!("{STOPPED}."));
 }
@@ -383,16 +389,16 @@ fn a_save_during_the_read_is_never_lost() {
 /// The event-loop side of the pipeline, as `application.rs` assembles it:
 /// every received signal calls `arm_settings_reload(timer scheduled?)` and
 /// schedules the timer when told to; the timer runs `reload_settings`.
-struct FakeLoop {
-    host: OurioFrontendHost,
+pub(super) struct FakeLoop {
+    pub(super) host: OurioFrontendHost,
     rx: std::sync::mpsc::Receiver<String>,
     timer_scheduled: bool,
     signals: usize,
-    timers_scheduled: usize,
+    pub(super) timers_scheduled: usize,
 }
 
 impl FakeLoop {
-    fn start(cfg: &ScratchConfig) -> Self {
+    pub(super) fn start(cfg: &ScratchConfig) -> Self {
         let mut host = started_host(cfg);
         let (tx, rx) = channel();
         start_watch(&mut host, RecordingProxy(tx));
@@ -407,7 +413,7 @@ impl FakeLoop {
     }
 
     /// Handle every signal that arrives until the queue is quiet.
-    fn pump(&mut self) {
+    pub(super) fn pump(&mut self) {
         while self.rx.recv_timeout(Duration::from_millis(300)).is_ok() {
             self.signals += 1;
             if let Some(delay) = self.host.arm_settings_reload(self.timer_scheduled) {
@@ -419,7 +425,7 @@ impl FakeLoop {
     }
 
     /// The timer pops, if one is scheduled. Returns the reload's result.
-    fn fire(&mut self) -> Option<bool> {
+    pub(super) fn fire(&mut self) -> Option<bool> {
         std::mem::take(&mut self.timer_scheduled).then(|| self.host.reload_settings())
     }
 
@@ -543,12 +549,16 @@ fn pipeline_stops_cleanly_when_the_directory_is_lost() {
     assert_eq!(event_loop.timers_scheduled, 2);
     assert_eq!(event_loop.fire(), Some(true), "the stopped notice is drawn");
     assert_eq!(text(&event_loop.host), format!("{STOPPED}."));
-    assert_eq!(event_loop.width(), 300, "the last settings stay in force");
+    assert_eq!(
+        event_loop.width(),
+        220,
+        "the live keys are back at the defaults"
+    );
     assert!(!event_loop.host.has_settings_watcher());
 
     // A reload that was still queued does nothing at all.
     assert!(!event_loop.host.reload_settings());
-    assert_eq!(event_loop.width(), 300);
+    assert_eq!(event_loop.width(), 220);
 }
 
 #[test]

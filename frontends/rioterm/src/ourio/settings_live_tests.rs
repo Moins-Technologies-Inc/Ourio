@@ -27,6 +27,7 @@ pub(super) fn host_for(
         settings: loaded.map(|loaded| loaded.settings),
         rejection: None,
         store: Some(store),
+        file_writable_by_others: Default::default(),
     })
 }
 
@@ -62,7 +63,7 @@ fn start_up_settings_reach_the_runtime() {
 fn valid_edit_applies_live_and_requests_a_redraw() {
     let cfg = ScratchConfig::new("live-valid");
     let mut host = active_host(&cfg);
-    assert_eq!(ui(&host), (SidebarDock::Left, 240, true));
+    assert_eq!(ui(&host), (SidebarDock::Left, 220, true));
 
     cfg.write(
         "settings.toml",
@@ -105,7 +106,7 @@ fn invalid_edit_keeps_previous_settings_and_shows_a_redacted_notice() {
         ),
         (
             "[terminal.ourio.ui]\nsidebar_width_px = 100000\n",
-            "settings_parse",
+            "ui_sidebar_width_out_of_range",
         ),
         (
             "[terminal.ourio.ui]\nsidebar_width_px = 700\n",
@@ -148,7 +149,7 @@ fn deleting_the_file_reverts_live_keys_to_defaults_with_a_notice() {
 
     std::fs::remove_file(&path).expect("delete");
     assert!(host.reload_settings());
-    assert_eq!(ui(&host), (SidebarDock::Left, 240, true));
+    assert_eq!(ui(&host), (SidebarDock::Left, 220, true));
     assert_eq!(host.runtime().settings(), Some(&OurioSettings::default()));
     assert_eq!(
         host.settings_notice(),
@@ -211,6 +212,7 @@ fn start_up_notice_is_shown_and_cleared_by_the_first_valid_save() {
             code: "settings_parse".to_owned(),
         }),
         file_present: true,
+        file_writable_by_others: Default::default(),
         store: Some(store),
     });
     let notice = host.settings_notice().expect("start-up notice").to_owned();
@@ -360,7 +362,7 @@ fn start_watch_posts_the_debounce_event_and_reports_a_lost_directory() {
         host.settings_notice(),
         Some("Live settings reload stopped (config directory removed).")
     );
-    assert_eq!(ui(&host).1, 300, "the last settings stay in force");
+    assert_eq!(ui(&host).1, 220, "the live keys are back at the defaults");
     assert!(!host.reload_settings(), "and nothing is read after that");
 }
 

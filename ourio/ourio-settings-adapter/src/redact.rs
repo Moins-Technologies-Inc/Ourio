@@ -99,6 +99,7 @@ pub fn sanitize_parse_error(error: &SettingsError) -> String {
             out
         }
         SettingsError::UnsafePath
+        | SettingsError::OwnerOrMode
         | SettingsError::TooLarge
         | SettingsError::InvalidUtf8
         | SettingsError::Io(_)

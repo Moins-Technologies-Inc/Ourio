@@ -24,6 +24,8 @@ const NEXT_SESSION: &[&str] = &[
     "atuin.output_enabled",
     "atuin.threads_enabled",
     "atuin.query_backend",
+    // Q6: stored only until it is wired with a confirmation path.
+    "atuin.secrets_filter",
     "automation.enabled",
     "automation.allow_control",
     "automation.max_frame_bytes",
@@ -148,4 +150,29 @@ fn elevated_keys_off_default_reports_the_current_state_by_name() {
         elevated_keys_off_default(&settings),
         vec!["terminal.ourio.atuin.secrets_filter".to_owned()]
     );
+}
+
+#[test]
+fn secrets_filter_is_stored_for_the_next_session_and_still_elevated() {
+    use ourio_settings_adapter::{SecurityImpact, descriptor_for};
+
+    let descriptor =
+        descriptor_for("terminal.ourio.atuin.secrets_filter").expect("known key");
+    assert_eq!(descriptor.apply_scope, ApplyScope::NextSession);
+    assert!(descriptor.requires_restart);
+    assert_eq!(descriptor.security_impact, SecurityImpact::Elevated);
+}
+
+#[test]
+fn the_default_sidebar_width_is_220_in_the_model_and_the_schema() {
+    use ourio_settings_adapter::{SettingValue, descriptor_for};
+
+    assert_eq!(
+        OurioSettings::default().terminal.ourio.ui.sidebar_width_px,
+        220
+    );
+    let descriptor =
+        descriptor_for("terminal.ourio.ui.sidebar_width_px").expect("known key");
+    assert_eq!(descriptor.default_value, SettingValue::Integer(220));
+    assert!(validate(&OurioSettings::default()).is_ok());
 }

@@ -2,20 +2,23 @@
 //!
 //! One `inotify` watch per process on the directory (not the file, so atomic
 //! rename saves and deletions are seen). Events are filtered on the watcher
-//! thread: only `settings.toml` wakes the event loop, so an idle terminal has
-//! zero wake-ups. The watch is started only when the Ourio stack is active.
+//! thread: only `settings.toml`, `stack.toml` and a change of the directory's
+//! own owner or mode wake the event loop, so an idle terminal has zero
+//! wake-ups. The watch is started only when the Ourio stack is active.
 
 use std::ffi::OsStr;
 use std::path::Path;
 
 use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use ourio_host::ourio_settings_adapter::SETTINGS_FILE_NAME;
+use ourio_host::ourio_settings_adapter::{SETTINGS_FILE_NAME, STACK_FALLBACK_FILE_NAME};
 
 /// What the watcher thread reports to the event loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchSignal {
-    /// `settings.toml` was created, written, renamed into place or removed.
+    /// `settings.toml` or `stack.toml` was created, written, renamed into
+    /// place, removed or had its mode changed, or the mode of the directory
+    /// changed.
     SettingsChanged,
     /// The watched directory itself was removed or moved away.
     DirectoryLost,
@@ -89,12 +92,14 @@ pub(crate) fn classify(event: &Event, dir: &Path) -> Option<WatchSignal> {
     if !is_write {
         return None;
     }
-    let settings_name = OsStr::new(SETTINGS_FILE_NAME);
-    if event
-        .paths
-        .iter()
-        .any(|path| path.parent() == Some(dir) && path.file_name() == Some(settings_name))
-    {
+    // `stack.toml` is read on every load too (its mode, owner and content).
+    let is_settings_file = |path: &std::path::PathBuf| {
+        path.parent() == Some(dir)
+            && [SETTINGS_FILE_NAME, STACK_FALLBACK_FILE_NAME]
+                .iter()
+                .any(|name| path.file_name() == Some(OsStr::new(name)))
+    };
+    if event.paths.iter().any(is_settings_file) {
         return Some(WatchSignal::SettingsChanged);
     }
     let dir_gone = matches!(
@@ -103,6 +108,12 @@ pub(crate) fn classify(event: &Event, dir: &Path) -> Option<WatchSignal> {
     );
     if dir_gone && event.paths.iter().any(|path| path == dir) {
         return Some(WatchSignal::DirectoryLost);
+    }
+    // The owner or mode of the directory itself changed: the guard may now
+    // refuse it, or accept it again.
+    let dir_metadata = matches!(event.kind, EventKind::Modify(ModifyKind::Metadata(_)));
+    if dir_metadata && event.paths.iter().any(|path| path == dir) {
+        return Some(WatchSignal::SettingsChanged);
     }
     None
 }

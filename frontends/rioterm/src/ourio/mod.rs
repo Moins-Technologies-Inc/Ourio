@@ -204,6 +204,11 @@ impl OurioFrontendHost {
         if self.runtime.is_plain() {
             return false;
         }
+        // Q4: any key press dismisses the settings notice line; the key is
+        // still handled and delivered as usual.
+        if state == ElementState::Pressed {
+            let _ = self.dismiss_settings_notice();
+        }
 
         if state == ElementState::Pressed
             && modifiers.control_key()
@@ -349,8 +354,11 @@ impl OurioFrontendHost {
     /// Drain queued live `RenderFrame` payloads from the socket transport.
     ///
     /// Strict no-op returning `0` in `--plain` mode or when disconnected.
+    ///
+    /// A dismissed settings notice counts as one more, once, so the frame
+    /// that follows the key press is repainted without the line.
     pub fn drain_live_frames(&mut self) -> usize {
-        self.runtime.drain_live_frames()
+        self.runtime.drain_live_frames() + usize::from(self.take_notice_redraw())
     }
 
     /// Toggle the workspace switcher sidebar; no-op returning `false` in plain mode.

@@ -125,9 +125,25 @@ pub enum SettingsError {
     #[error("failed to render settings TOML: {0}")]
     Render(#[from] toml::ser::Error),
 
-    /// The settings directory or file is a symlink or not a regular file (E601).
+    /// The settings directory or file is a symlink or not a regular file
+    /// (E601).
     #[error("refusing symlinked or non-regular Ourio settings path")]
     UnsafePath,
+
+    /// The settings directory or file is owned by another user, or the
+    /// directory is writable by its group or by everyone.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_settings_adapter::SettingsError;
+    ///
+    /// let err = SettingsError::OwnerOrMode;
+    /// assert_eq!(err.code(), "settings_path_owner_or_mode");
+    /// assert!(err.is_unsafe_path());
+    /// ```
+    #[error("refusing Ourio settings path: wrong owner, or directory writable by others")]
+    OwnerOrMode,
 
     /// The settings file is larger than the accepted limit.
     #[error("Ourio settings file exceeds size limit")]
@@ -179,6 +195,7 @@ impl SettingsError {
             Self::UnknownKey(_) => "settings_unknown_key",
             Self::Render(_) => "settings_render",
             Self::UnsafePath => "settings_path_unsafe",
+            Self::OwnerOrMode => "settings_path_owner_or_mode",
             Self::TooLarge => "settings_file_too_large",
             Self::InvalidUtf8 => "settings_invalid_utf8",
             Self::Io(_) => "settings_io",
@@ -212,8 +229,10 @@ impl SettingsError {
             .filter(|key| crate::schema::descriptor_for(key).is_some())
     }
 
-    /// Returns `true` when the settings path failed the symlink and
-    /// regular-file checks, the case that makes start-up fail closed.
+    /// Returns `true` when the settings path was refused: the symlink and
+    /// regular-file checks ([`SettingsError::UnsafePath`]) or the ownership
+    /// and directory-mode checks ([`SettingsError::OwnerOrMode`]). Either
+    /// makes start-up fail closed.
     ///
     /// # Examples
     ///
@@ -221,11 +240,12 @@ impl SettingsError {
     /// use ourio_settings_adapter::SettingsError;
     ///
     /// assert!(SettingsError::UnsafePath.is_unsafe_path());
+    /// assert!(SettingsError::OwnerOrMode.is_unsafe_path());
     /// assert!(!SettingsError::TooLarge.is_unsafe_path());
     /// ```
     #[must_use]
     pub const fn is_unsafe_path(&self) -> bool {
-        matches!(self, Self::UnsafePath)
+        matches!(self, Self::UnsafePath | Self::OwnerOrMode)
     }
 }
 

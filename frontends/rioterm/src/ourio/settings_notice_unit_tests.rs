@@ -29,6 +29,7 @@ fn state(
         defaults_in_force,
         file_removed,
         elevated_count,
+        ..NoticeState::default()
     }
 }
 
@@ -365,4 +366,186 @@ fn fit_notice_cuts_the_head_and_keeps_the_elevated_count() {
     assert_eq!(fit_notice(removed, 20), "Ourio settings file…");
     // Multi-byte text is cut on character boundaries.
     assert_eq!(fit_notice("ééééé", 3), "éé…");
+}
+
+// Q1: a file writable by others -----------------------------------------
+
+#[test]
+fn writable_by_others_names_the_file_and_is_the_last_primary_text() {
+    use ourio_host::ourio_settings_adapter::WritableByOthers;
+
+    let flags = |settings, stack| WritableByOthers { settings, stack };
+    let writable = |base: NoticeState, which| NoticeState {
+        writable_by_others: which,
+        ..base
+    };
+    for (which, expected) in [
+        (
+            flags(true, false),
+            "Ourio settings.toml is writable by other users.",
+        ),
+        (
+            flags(false, true),
+            "Ourio stack.toml is writable by other users.",
+        ),
+        (
+            flags(true, true),
+            "Ourio settings.toml and stack.toml are writable by other users.",
+        ),
+    ] {
+        assert_eq!(text(&writable(NoticeState::default(), which)), expected);
+    }
+    assert_eq!(
+        writable(NoticeState::default(), flags(false, false)).text(),
+        None
+    );
+
+    // Under every other condition the line is exactly what it is without it.
+    let parse = rejection(None, "settings_parse");
+    for base in [
+        state(Some(WatchCondition::Stopped), None, false, false, 0),
+        state(None, Some(parse.clone()), false, false, 0),
+        state(None, Some(parse), true, false, 2),
+        state(None, None, false, true, 0),
+        state(None, None, false, false, 1),
+        state(None, None, false, true, 3),
+    ] {
+        let line = text(&base);
+        assert_ne!(line, "<none>");
+        assert_eq!(text(&writable(base, flags(true, true))), line);
+        assert!(!line.contains("writable"));
+    }
+}
+
+// B2: the two refusal causes -----------------------------------------------
+
+#[test]
+fn each_refusal_cause_has_its_own_code_and_text() {
+    const SYMLINK: &str = "Refusing symlinked or non-regular Ourio settings path.";
+    const OWNER: &str =
+        "Refusing Ourio settings path: wrong owner, or directory writable by others.";
+
+    let unsafe_path = Rejection::of(&SettingsError::UnsafePath);
+    let owner_or_mode = Rejection::of(&SettingsError::OwnerOrMode);
+    assert_eq!(unsafe_path, rejection(None, "settings_path_unsafe"));
+    assert_eq!(
+        owner_or_mode,
+        rejection(None, "settings_path_owner_or_mode")
+    );
+
+    // No "(using defaults)" or "(kept previous settings)" for either.
+    for defaults_in_force in [false, true] {
+        assert_eq!(
+            text(&state(
+                None,
+                Some(unsafe_path.clone()),
+                defaults_in_force,
+                false,
+                0
+            )),
+            SYMLINK
+        );
+        assert_eq!(
+            text(&state(
+                None,
+                Some(owner_or_mode.clone()),
+                defaults_in_force,
+                false,
+                0
+            )),
+            OWNER
+        );
+    }
+    // Ranked as a rejection: after a watch text in short form, and with the
+    // elevated count appended.
+    assert_eq!(
+        text(&state(
+            Some(WatchCondition::Stopped),
+            Some(owner_or_mode.clone()),
+            false,
+            false,
+            0
+        )),
+        format!("{STOPPED}; last file rejected: settings_path_owner_or_mode.")
+    );
+    assert_eq!(
+        text(&state(None, Some(owner_or_mode), false, false, 2)),
+        "Refusing Ourio settings path: wrong owner, or directory writable by others; 2 elevated key(s) off safe defaults."
+    );
+}
+
+// Q4: dismissal ------------------------------------------------------------
+
+#[test]
+fn dismiss_hides_the_current_text_and_leaves_the_conditions_alone() {
+    let mut notices = state(None, None, false, false, 1);
+    let line = notices.text();
+    assert_eq!(notices.visible_text(), line);
+
+    let before = notices.clone();
+    assert!(notices.dismiss());
+    assert_eq!(notices.visible_text(), None);
+    assert_eq!(notices.visible_text(), None, "stays hidden");
+    assert_eq!(notices.text(), line, "the full line is still derived");
+    assert_eq!(
+        NoticeState {
+            dismissed: None,
+            ..notices.clone()
+        },
+        before,
+        "nothing but the dismissal changed"
+    );
+    assert!(!notices.dismiss(), "already hidden");
+}
+
+#[test]
+fn a_changed_text_ends_the_dismissal() {
+    let mut notices = state(None, None, false, false, 1);
+    assert!(notices.dismiss());
+    assert_eq!(notices.visible_text(), None);
+
+    // A changed count.
+    notices.elevated_count = 2;
+    let two = notices.text();
+    assert_eq!(notices.visible_text(), two);
+    assert_eq!(notices.dismissed, None);
+
+    // Back to the dismissed text after another one: shown again.
+    notices.elevated_count = 1;
+    assert!(notices.visible_text().is_some());
+
+    // A new condition on top of a dismissed line.
+    assert!(notices.dismiss());
+    notices.file_removed = true;
+    assert_eq!(
+        notices.visible_text().as_deref(),
+        Some("Ourio settings file removed; using defaults; 1 elevated key(s) off safe defaults.")
+    );
+
+    // Nothing true: nothing to dismiss, and the dismissal does not linger.
+    assert!(notices.dismiss());
+    notices.file_removed = false;
+    notices.elevated_count = 0;
+    assert_eq!(notices.visible_text(), None);
+    assert_eq!(notices.dismissed, None);
+    assert!(!notices.dismiss());
+}
+
+#[test]
+fn a_refused_save_clears_dismissal_even_for_the_same_rejection() {
+    let mut notices = NoticeState::default();
+    let first_err = SettingsError::FileParse { line: 1, column: 1 };
+    notices.reject(&first_err);
+    let expected = notices.text();
+    assert!(expected.is_some());
+    assert_eq!(notices.visible_text(), expected);
+
+    assert!(notices.dismiss());
+    assert_eq!(notices.visible_text(), None);
+
+    // A second refusal with the exact same error code and rendered text clears dismissal.
+    let second_err = SettingsError::FileParse { line: 2, column: 1 };
+    notices.reject(&second_err);
+    assert_eq!(notices.dismissed, None);
+    assert_eq!(notices.visible_text(), expected);
 }

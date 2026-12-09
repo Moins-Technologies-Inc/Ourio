@@ -60,6 +60,6 @@ pub use crate::schema::{
 };
 pub use crate::store::{
     MAX_SETTINGS_FILE_BYTES, ReloadOutcome, SETTINGS_FILE_NAME, STACK_FALLBACK_FILE_NAME,
-    SettingsStore,
+    SettingsStore, WritableByOthers,
 };
 pub use crate::validate::{validate, validate_toml};

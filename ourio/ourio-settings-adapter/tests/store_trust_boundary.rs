@@ -11,10 +11,17 @@ use std::process::Command;
 use common::{FAKE_TOKEN, ScratchConfig, assert_no_token};
 use ourio_settings_adapter::{
     MAX_SETTINGS_FILE_BYTES, OurioSettings, SettingsError, SettingsStore,
-    sanitize_parse_error,
+    WritableByOthers, sanitize_parse_error,
 };
 
 const VALID: &[u8] = b"[terminal.ourio.ui]\nsidebar_width_px = 300\n";
+
+fn assert_owner_or_mode(result: Result<impl std::fmt::Debug, SettingsError>, what: &str) {
+    match result {
+        Err(SettingsError::OwnerOrMode) => {}
+        other => panic!("{what}: expected OwnerOrMode, got {other:?}"),
+    }
+}
 
 fn assert_unsafe(result: Result<impl std::fmt::Debug, SettingsError>, what: &str) {
     match result {
@@ -40,6 +47,14 @@ fn symlinked_settings_file_is_refused_even_when_the_target_is_valid() {
         "refusing symlinked or non-regular Ourio settings path"
     );
     assert_eq!(SettingsError::UnsafePath.code(), "settings_path_unsafe");
+    assert_eq!(
+        SettingsError::OwnerOrMode.to_string(),
+        "refusing Ourio settings path: wrong owner, or directory writable by others"
+    );
+    assert_eq!(
+        SettingsError::OwnerOrMode.code(),
+        "settings_path_owner_or_mode"
+    );
 }
 
 #[test]
@@ -352,4 +367,241 @@ fn a_config_directory_path_without_a_final_name_is_refused() {
     );
     assert_unsafe(SettingsStore::new("/").load(), "root");
     assert_unsafe(SettingsStore::new("..").load(), "..");
+}
+
+// Owner question Q1: ownership and permissions ---------------------------
+
+fn chmod(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+#[test]
+fn a_group_or_world_writable_config_directory_is_refused() {
+    let cfg = ScratchConfig::new("dir-writable");
+    cfg.write("settings.toml", VALID);
+    cfg.write("stack.toml", b"[stack]\nmode = \"plain\"\n");
+    let store = SettingsStore::new(cfg.ourio_dir());
+    for mode in [0o770, 0o707, 0o777] {
+        chmod(&cfg.ourio_dir(), mode);
+        assert_owner_or_mode(store.load(), "load");
+        assert_owner_or_mode(store.load_layers(None), "load_layers");
+        assert_owner_or_mode(store.reload(&OurioSettings::default()), "reload");
+        assert_owner_or_mode(store.stack_fallback_layer(), "stack_fallback_layer");
+    }
+    // The directory Ourio creates itself (0700) and a 0755 one are accepted.
+    for mode in [0o700, 0o755] {
+        chmod(&cfg.ourio_dir(), mode);
+        let loaded = store.load().expect("accepted");
+        assert_eq!(loaded.settings.terminal.ourio.ui.sidebar_width_px, 300);
+        assert!(!loaded.writable_by_others.any());
+    }
+}
+
+#[test]
+fn a_writable_directory_is_refused_even_without_any_file_in_it() {
+    let cfg = ScratchConfig::new("dir-writable-empty");
+    let dir = cfg.create_ourio_dir();
+    chmod(&dir, 0o770);
+    assert_owner_or_mode(SettingsStore::new(&dir).load(), "empty writable directory");
+}
+
+#[test]
+fn a_settings_file_writable_by_others_is_accepted_and_flagged() {
+    let cfg = ScratchConfig::new("file-writable");
+    let file = cfg.write("settings.toml", VALID);
+    let store = SettingsStore::new(cfg.ourio_dir());
+    for (mode, flagged) in [(0o600, false), (0o644, false), (0o664, true), (0o646, true)]
+    {
+        chmod(&file, mode);
+        let loaded = store.load().expect("accepted");
+        assert_eq!(loaded.settings.terminal.ourio.ui.sidebar_width_px, 300);
+        assert_eq!(
+            loaded.writable_by_others,
+            WritableByOthers {
+                settings: flagged,
+                stack: false
+            },
+            "mode {mode:o}"
+        );
+    }
+}
+
+#[test]
+fn a_stack_file_writable_by_others_is_accepted_and_flagged() {
+    let cfg = ScratchConfig::new("stack-writable");
+    let stack = cfg.write("stack.toml", b"[stack]\nmode = \"plain\"\n");
+    let store = SettingsStore::new(cfg.ourio_dir());
+    assert!(!store.load().expect("0600").writable_by_others.any());
+
+    chmod(&stack, 0o664);
+    let loaded = store.load().expect("accepted");
+    let stack_only = WritableByOthers {
+        settings: false,
+        stack: true,
+    };
+    assert_eq!(loaded.writable_by_others, stack_only);
+    assert!(!loaded.file_present);
+    assert!(store.stack_fallback_layer().expect("layer").is_some());
+
+    // Flagged also when the content is ignored as malformed.
+    std::fs::write(&stack, b"[stack\n").expect("write");
+    assert_eq!(
+        store.load().expect("ignored").writable_by_others,
+        stack_only
+    );
+
+    // Both files: both flags.
+    let settings = cfg.write("settings.toml", VALID);
+    chmod(&settings, 0o646);
+    let both = store.load().expect("accepted").writable_by_others;
+    assert_eq!(
+        both,
+        WritableByOthers {
+            settings: true,
+            stack: true
+        }
+    );
+    assert!(both.any());
+}
+
+// W1: an integer that does not fit the field type ------------------------
+
+#[test]
+fn an_integer_that_does_not_fit_its_type_is_out_of_range_with_its_key() {
+    for (section, field, value, code) in [
+        (
+            "ui",
+            "sidebar_width_px",
+            "99999",
+            "ui_sidebar_width_out_of_range",
+        ),
+        (
+            "ui",
+            "sidebar_width_px",
+            "70000",
+            "ui_sidebar_width_out_of_range",
+        ),
+        (
+            "ui",
+            "sidebar_width_px",
+            "-5",
+            "ui_sidebar_width_out_of_range",
+        ),
+        (
+            "ui",
+            "sidebar_width_px",
+            "9223372036854775807",
+            "ui_sidebar_width_out_of_range",
+        ),
+        (
+            "automation",
+            "max_frame_bytes",
+            "99999999999",
+            "automation_max_frame_bytes_out_of_range",
+        ),
+        (
+            "automation",
+            "max_frame_bytes",
+            "-11111",
+            "automation_max_frame_bytes_out_of_range",
+        ),
+        (
+            "automation",
+            "io_timeout_ms",
+            "-77777",
+            "automation_io_timeout_out_of_range",
+        ),
+        (
+            "automation",
+            "max_connections",
+            "70000",
+            "automation_max_connections_out_of_range",
+        ),
+        (
+            "automation",
+            "max_connections",
+            "-33333",
+            "automation_max_connections_out_of_range",
+        ),
+        (
+            "links",
+            "max_uri_bytes",
+            "88888888888",
+            "links_max_uri_bytes_out_of_range",
+        ),
+        (
+            "links",
+            "max_uri_bytes",
+            "-22222",
+            "links_max_uri_bytes_out_of_range",
+        ),
+    ] {
+        let cfg = ScratchConfig::new("wide-int");
+        cfg.write(
+            "settings.toml",
+            format!("[terminal.ourio.{section}]\n{field} = {value}\n").as_bytes(),
+        );
+        let err = SettingsStore::new(cfg.ourio_dir())
+            .load()
+            .expect_err("out of range");
+        let key = format!("terminal.ourio.{section}.{field}");
+        assert_eq!(err.code(), code, "{key} = {value}");
+        assert_eq!(err.key(), Some(key.as_str()), "{key} = {value}");
+        let shown = format!("{err} {err:?}");
+        let digits = value.trim_start_matches('-');
+        if digits.len() >= 4 {
+            assert!(!shown.contains(digits), "the value never appears: {shown}");
+        }
+        for bound in ["65535", "4294967295", "18446744073709551615"] {
+            assert!(!shown.contains(bound), "nor a saturated value: {shown}");
+        }
+    }
+}
+
+#[test]
+fn a_non_integer_number_setting_is_still_a_parse_error() {
+    for body in [
+        "[terminal.ourio.ui]\nsidebar_width_px = 300.5\n",
+        "[terminal.ourio.ui]\nsidebar_width_px = \"300\"\n",
+        "[terminal.ourio.ui]\nsidebar_width_px = true\n",
+    ] {
+        let cfg = ScratchConfig::new("not-int");
+        cfg.write("settings.toml", body.as_bytes());
+        let err = SettingsStore::new(cfg.ourio_dir())
+            .load()
+            .expect_err("not an integer");
+        assert_eq!(err.code(), "settings_parse", "{body}");
+    }
+    // In-range values are unchanged.
+    let cfg = ScratchConfig::new("in-range");
+    cfg.write(
+        "settings.toml",
+        b"[terminal.ourio.automation]\nmax_frame_bytes = 2048\nio_timeout_ms = 250\nmax_connections = 4\n\n[terminal.ourio.links]\nmax_uri_bytes = 512\n",
+    );
+    let loaded = SettingsStore::new(cfg.ourio_dir()).load().expect("valid");
+    let ourio = &loaded.settings.terminal.ourio;
+    assert_eq!(
+        (
+            ourio.automation.max_frame_bytes,
+            ourio.automation.io_timeout_ms,
+            ourio.automation.max_connections,
+            ourio.links.max_uri_bytes
+        ),
+        (2048, 250, 4, 512)
+    );
+}
+
+#[test]
+fn a_writable_directory_holding_a_symlinked_file_is_refused_for_its_mode() {
+    // The directory is judged before the file is looked at.
+    let cfg = ScratchConfig::new("dir-writable-symlink");
+    let dir = cfg.create_ourio_dir();
+    let outside = cfg.root().join("outside.toml");
+    std::fs::write(&outside, VALID).expect("write target");
+    symlink(&outside, dir.join("settings.toml")).expect("symlink");
+    chmod(&dir, 0o770);
+    assert_owner_or_mode(SettingsStore::new(&dir).load(), "writable directory");
+    chmod(&dir, 0o700);
+    assert_unsafe(SettingsStore::new(&dir).load(), "symlinked file");
 }

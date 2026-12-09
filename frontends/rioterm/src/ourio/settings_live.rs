@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ourio_host::ourio_settings_adapter::{elevated_keys_off_default, SettingsStore};
+use ourio_host::ourio_settings_adapter::{
+    elevated_keys_off_default, OurioSettings, SettingsStore, WritableByOthers,
+};
 use ourio_host::OurioHostRuntime;
 use rio_backend::event::WindowId;
 
@@ -45,6 +47,27 @@ pub(crate) struct LiveSettings {
     file_present: bool,
     /// What the banner is derived from.
     notices: NoticeState,
+    /// A notice visibility change altered the overlay: the next frame must be repainted.
+    redraw_owed: bool,
+}
+
+/// What a successful reload writes to the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReloadLog {
+    /// `settings.toml` was read.
+    Reloaded,
+    /// A file that had been read is gone: the defaults are back in force.
+    RevertedDefaults,
+    /// There was no file before and there is none now: nothing reverted.
+    Quiet,
+}
+
+fn reload_log(was_present: bool, is_present: bool) -> ReloadLog {
+    match (was_present, is_present) {
+        (_, true) => ReloadLog::Reloaded,
+        (true, false) => ReloadLog::RevertedDefaults,
+        (false, false) => ReloadLog::Quiet,
+    }
 }
 
 /// Post one reload signal unless one is already queued for the event loop.
@@ -103,11 +126,12 @@ impl OurioFrontendHost {
             _ => OurioHostRuntime::from_stack_mode(startup.mode),
         };
         let live_settings = if runtime.is_active() {
-            let notices = NoticeState::at_startup(
+            let mut notices = NoticeState::at_startup(
                 startup.rejection,
                 startup.file_present,
                 runtime.settings(),
             );
+            notices.writable_by_others = startup.file_writable_by_others;
             startup.store.map(|store| LiveSettings {
                 store,
                 watcher: None,
@@ -115,6 +139,7 @@ impl OurioFrontendHost {
                 pending: Arc::new(AtomicBool::new(false)),
                 file_present: startup.file_present,
                 notices,
+                redraw_owed: false,
             })
         } else {
             None
@@ -132,13 +157,37 @@ impl OurioFrontendHost {
     /// Derive the banner from the notice state. Returns `true` when the text
     /// shown changed.
     fn publish_notice(&mut self) -> bool {
-        let Some(live) = self.live_settings.as_ref() else {
+        let Some(live) = self.live_settings.as_mut() else {
             return false;
         };
-        let text = live.notices.text();
+        let text = live.notices.visible_text();
         let changed = self.runtime.settings_notice() != text.as_deref();
         self.runtime.set_settings_notice(text);
         changed
+    }
+
+    /// Q4: a key press dismisses the notice line as it reads now; the line
+    /// comes back when its text changes, on any refused save, or when a reload
+    /// newly moves an elevated key off its safe default. The conditions behind
+    /// it are not touched. Returns `true` when a visible line was hidden;
+    /// `false` in plain mode and when no line is shown.
+    pub fn dismiss_settings_notice(&mut self) -> bool {
+        let Some(live) = self.live_settings.as_mut() else {
+            return false;
+        };
+        if !live.notices.dismiss() {
+            return false;
+        }
+        live.redraw_owed = true;
+        self.publish_notice()
+    }
+
+    /// `true` once after a dismissal: the frame being drawn must be repainted
+    /// although no overlay is left to mark it dirty.
+    pub(crate) fn take_notice_redraw(&mut self) -> bool {
+        self.live_settings
+            .as_mut()
+            .is_some_and(|live| std::mem::take(&mut live.redraw_owed))
     }
 
     /// Start the directory watch; `on_signal` runs on the watcher thread.
@@ -204,8 +253,8 @@ impl OurioFrontendHost {
 
     /// Read `settings.toml` again and apply it. Returns `true` when the
     /// windows need a redraw. Strict no-op returning `false` in plain mode
-    /// and once live reload has stopped (the directory is gone: the last
-    /// settings stay in force).
+    /// and once live reload has stopped (the directory is gone: the defaults
+    /// are in force).
     pub fn reload_settings(&mut self) -> bool {
         self.reload_settings_with(|| {}, || {})
     }
@@ -245,26 +294,32 @@ impl OurioFrontendHost {
                         "ourio_settings_restart_required"
                     );
                 }
-                if outcome.file_present {
-                    tracing::info!(
+                match reload_log(live.file_present, outcome.file_present) {
+                    ReloadLog::Reloaded => tracing::info!(
                         component = COMPONENT,
                         changed_count,
                         live_applied_count,
                         restart_key_count,
                         source_kind = "file",
                         "ourio_settings_reloaded"
-                    );
-                } else {
-                    tracing::info!(
+                    ),
+                    ReloadLog::RevertedDefaults => tracing::info!(
                         component = COMPONENT,
                         changed_count,
                         live_applied_count,
                         restart_key_count,
                         source_kind = "defaults",
                         "ourio_settings_reverted_defaults"
-                    );
+                    ),
+                    ReloadLog::Quiet => tracing::debug!(
+                        component = COMPONENT,
+                        changed_count,
+                        "ourio_settings_no_file"
+                    ),
                 }
+                let newly_elevated = !outcome.elevated_off_default_keys.is_empty();
                 let file_present = outcome.file_present;
+                let writable_by_others = outcome.writable_by_others;
                 let applied = self.runtime.apply_settings_update(outcome.settings);
                 // Counted on the in-memory settings: a next-session key
                 // counts as soon as it is stored.
@@ -273,11 +328,20 @@ impl OurioFrontendHost {
                     .settings()
                     .map_or(0, |settings| elevated_keys_off_default(settings).len());
                 if let Some(live) = self.live_settings.as_mut() {
+                    if newly_elevated {
+                        live.notices.clear_dismissal();
+                    }
                     live.notices
                         .loaded(live.file_present, file_present, elevated_count);
+                    live.notices.writable_by_others = writable_by_others;
                     live.file_present = file_present;
                 }
                 let notice_changed = self.publish_notice();
+                if notice_changed {
+                    if let Some(live) = self.live_settings.as_mut() {
+                        live.redraw_owed = true;
+                    }
+                }
                 !applied.is_empty() || notice_changed
             }
             Err(err) => {
@@ -285,7 +349,7 @@ impl OurioFrontendHost {
                     tracing::warn!(
                         component = COMPONENT,
                         error_code = err.code(),
-                        "ourio_settings_symlink_refused"
+                        "ourio_settings_path_refused"
                     );
                 } else {
                     tracing::warn!(
@@ -297,14 +361,18 @@ impl OurioFrontendHost {
                 if let Some(live) = self.live_settings.as_mut() {
                     live.notices.reject(&err);
                 }
-                let _ = self.publish_notice();
+                if self.publish_notice() {
+                    if let Some(live) = self.live_settings.as_mut() {
+                        live.redraw_owed = true;
+                    }
+                }
                 true
             }
         }
     }
 
-    /// The watched directory is gone: stop the watch for the process and say
-    /// so. The last settings stay in force. Returns `true` when the windows
+    /// The watched directory is gone: stop the watch for the process, say
+    /// so, and return the live keys to the defaults. Returns `true` when the windows
     /// need a redraw; `false` in plain mode and when already stopped.
     pub fn on_settings_dir_lost(&mut self) -> bool {
         let Some(live) = self.live_settings.as_mut() else {
@@ -315,8 +383,12 @@ impl OurioFrontendHost {
         }
         live.watcher = None;
         live.notices.watch = Some(WatchCondition::Stopped);
-        // Open owner question: to revert to the defaults here instead, add
-        // one line: apply `OurioSettings::default()` to the runtime.
+        // Q5: with the directory gone the live keys return to the defaults,
+        // as they do for a deleted file.
+        live.file_present = false;
+        live.notices.elevated_count = 0;
+        live.notices.writable_by_others = WritableByOthers::default();
+        let _ = self.runtime.apply_settings_update(OurioSettings::default());
         let _ = self.publish_notice();
         true
     }
@@ -333,3 +405,11 @@ mod notice_tests;
 #[cfg(test)]
 #[path = "settings_pipeline_tests.rs"]
 mod pipeline_tests;
+
+#[cfg(test)]
+#[path = "settings_owner_tests.rs"]
+mod owner_tests;
+
+#[cfg(test)]
+#[path = "settings_refusal_tests.rs"]
+mod refusal_tests;
