@@ -1,15 +1,15 @@
 //! Integration tests for the Linux AccessKit accessibility tree builder and AT-SPI adapter.
 
 use accesskit::{
-    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Node,
-    NodeId, Role, TreeId, TreeInfo, TreeUpdate,
+    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler,
+    DeactivationHandler, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate,
 };
 use ourio_a11y_keymap::a11y::{
-    A11yActionEvent, A11yActionSink, A11yStateProvider, A11yTreeBuilder, AtSpiAdapter, ControlNode,
-    ControlRole, FocusTarget, HistoryEntryNode, HistoryPaletteNode, MAX_LABEL_CHARS,
-    MAX_PANE_TEXT_CHARS, NodeKind, PaneNode, TabNode, TreeValidationError, WindowState,
-    WorkspaceNode, node_id_for, node_id_for_path, sanitize_label, sanitize_pane_text,
-    validate_full_tree_update,
+    A11yActionEvent, A11yActionSink, A11yStateProvider, A11yTreeBuilder, AtSpiAdapter,
+    ControlNode, ControlRole, FocusTarget, HistoryEntryNode, HistoryPaletteNode,
+    MAX_LABEL_CHARS, MAX_PANE_TEXT_CHARS, NodeKind, PaneNode, TabNode,
+    TreeValidationError, WindowState, WorkspaceNode, node_id_for, node_id_for_path,
+    sanitize_label, sanitize_pane_text, validate_full_tree_update,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -69,6 +69,7 @@ fn sample_window_state() -> WindowState {
             },
         ],
         history_palette: None,
+        settings_panel: None,
         focus: FocusTarget::Pane(1000),
     }
 }
@@ -79,7 +80,8 @@ fn full_tree_contains_window_workspaces_tabs_panes_controls_and_valid_invariants
     let builder = A11yTreeBuilder::new();
     let update = builder.build_full_update(&state);
 
-    validate_full_tree_update(&update).expect("full tree update must pass structural validation");
+    validate_full_tree_update(&update)
+        .expect("full tree update must pass structural validation");
 
     let tree = update
         .tree
@@ -200,7 +202,8 @@ fn history_palette_dialog_and_list_items_are_exposed_when_open() {
 
     let builder = A11yTreeBuilder::new();
     let update = builder.build_full_update(&state);
-    validate_full_tree_update(&update).expect("tree with open history palette must be valid");
+    validate_full_tree_update(&update)
+        .expect("tree with open history palette must be valid");
 
     let map: BTreeMap<NodeId, _> = update.nodes.iter().map(|(id, n)| (*id, n)).collect();
     let dialog_id = node_id_for(NodeKind::HistoryDialog, state.id);
@@ -251,7 +254,8 @@ fn incremental_update_emits_only_changed_nodes_after_initial_snapshot() {
     let pane_id = node_id_for_path(NodeKind::Pane, &[1, 0, 10, 0, 100, 0, 1000]);
 
     let first = builder.build_incremental_update(&state);
-    validate_full_tree_update(&first).expect("first incremental update is a full valid tree");
+    validate_full_tree_update(&first)
+        .expect("first incremental update is a full valid tree");
     let initial_count = first.nodes.len();
     assert!(initial_count > 5);
 
@@ -375,6 +379,7 @@ fn multi_workspace_colliding_tab_and_pane_ids_produce_distinct_valid_nodes() {
         ],
         controls: Vec::new(),
         history_palette: None,
+        settings_panel: None,
         focus: FocusTarget::Pane(1),
     };
 

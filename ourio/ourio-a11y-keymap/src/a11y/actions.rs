@@ -3,8 +3,8 @@
 use super::sanitize::sanitize_label;
 use super::{A11yTreeBuilder, WindowState};
 use accesskit::{
-    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler,
-    NodeId, TreeId, TreeUpdate,
+    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler,
+    DeactivationHandler, NodeId, TreeId, TreeUpdate,
 };
 use std::collections::BTreeMap;
 
@@ -198,7 +198,9 @@ pub(crate) fn translate_action_request(
             },
             Action::Focus,
         ) => Some(A11yActionEvent::FocusControl { control_id }),
-        (NodeTarget::HistorySearch, Action::Focus) => Some(A11yActionEvent::FocusHistorySearch),
+        (NodeTarget::HistorySearch, Action::Focus) => {
+            Some(A11yActionEvent::FocusHistorySearch)
+        }
         (NodeTarget::HistorySearch, Action::SetValue) => match request.data.as_ref() {
             Some(ActionData::Value(raw)) => Some(A11yActionEvent::SetHistoryQuery {
                 query: sanitize_label(raw),
@@ -270,6 +272,7 @@ pub trait A11yActionSink {
 ///     workspaces: Vec::new(),
 ///     controls: Vec::new(),
 ///     history_palette: None,
+///     settings_panel: None,
 ///     focus: FocusTarget::Window,
 /// };
 /// let mut adapter = AtSpiAdapter::new(StaticProvider(state), VecSink(Vec::new()));

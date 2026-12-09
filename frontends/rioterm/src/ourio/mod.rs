@@ -3,7 +3,12 @@
 //! All methods are strict zero-overhead no-ops when running in `--plain` or
 //! `PlainFallback` recovery mode.
 
+pub mod panel_input;
+#[cfg(test)]
+#[path = "panel_tests.rs"]
+mod panel_tests;
 pub mod render;
+pub mod render_settings;
 pub mod settings_cli;
 pub mod settings_live;
 pub mod settings_notice;
@@ -15,6 +20,7 @@ pub mod watcher;
 
 #[cfg(test)]
 use crate::mouse::{calculate_mouse_position, Mouse};
+use crate::ourio::panel_input::HostKeyOutcome;
 use ourio_host::{
     KeyEvent as OurioKeyEvent, KeyModifiers, LogicalKey, MouseButton as OurioMouseButton,
     MouseEventKind, MouseInputEvent, OurioHostRuntime, OverviewKey, WindowVisibility,
@@ -25,7 +31,7 @@ use rio_backend::crosswords::pos::Pos;
 use rio_window::event::{
     ElementState, KeyEvent as WinitKeyEvent, MouseButton as WinitMouseButton,
 };
-use rio_window::keyboard::{Key, ModifiersState, NamedKey};
+use rio_window::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use std::sync::LazyLock;
 
 /// Version text built once: the Ourio release followed by the upstream Rio
@@ -181,34 +187,57 @@ impl OurioFrontendHost {
 
     /// Forward a keyboard event to active Ourio modal overlays or the RenderFrame
     /// host bridge.
-    ///
-    /// Returns `true` if an Ourio modal overlay (workspace overview or history
-    /// search palette) consumed the event.
     pub fn on_keyboard_input(
         &mut self,
         key_event: &WinitKeyEvent,
         modifiers: ModifiersState,
-    ) -> bool {
-        self.handle_key(key_event.state, &key_event.logical_key, modifiers)
+    ) -> HostKeyOutcome {
+        self.handle_key(
+            key_event.state,
+            &key_event.logical_key,
+            key_event.physical_key,
+            modifiers,
+        )
     }
 
-    /// Dispatch a logical key state and modifier set to active Ourio overlays or
-    /// the RenderFrame host bridge.
-    ///
-    /// Returns `true` when an open modal overlay consumed the event.
+    /// Dispatch a logical + physical key state and modifier set to active Ourio
+    /// overlays or the RenderFrame host bridge.
     pub fn handle_key(
         &mut self,
         state: ElementState,
         logical_key: &Key,
+        physical_key: PhysicalKey,
         modifiers: ModifiersState,
-    ) -> bool {
+    ) -> HostKeyOutcome {
         if self.runtime.is_plain() {
-            return false;
+            return HostKeyOutcome::Ignored;
         }
         // Q4: any key press dismisses the settings notice line; the key is
         // still handled and delivered as usual.
         if state == ElementState::Pressed {
             let _ = self.dismiss_settings_notice();
+        }
+
+        if state == ElementState::Pressed
+            && panel_input::is_settings_panel_shortcut(
+                logical_key,
+                physical_key,
+                modifiers,
+            )
+        {
+            let _ = self.toggle_settings_panel();
+            return HostKeyOutcome::Consumed;
+        }
+
+        if self.is_settings_panel_open() {
+            if state != ElementState::Pressed {
+                return HostKeyOutcome::Consumed;
+            }
+            return panel_input::dispatch_settings_panel_key(
+                self,
+                logical_key,
+                modifiers,
+            );
         }
 
         if state == ElementState::Pressed
@@ -221,15 +250,15 @@ impl OurioFrontendHost {
                 match text.as_str().to_ascii_lowercase().as_str() {
                     "b" => {
                         let _ = self.toggle_switcher();
-                        return true;
+                        return HostKeyOutcome::Consumed;
                     }
                     "o" => {
                         let _ = self.toggle_overview();
-                        return true;
+                        return HostKeyOutcome::Consumed;
                     }
                     "h" => {
                         let _ = self.toggle_history_palette();
-                        return true;
+                        return HostKeyOutcome::Consumed;
                     }
                     _ => {}
                 }
@@ -242,22 +271,22 @@ impl OurioFrontendHost {
             .is_some_and(|ws| ws.is_overview_open() || ws.is_history_palette_open());
         if overlay_open {
             if state != ElementState::Pressed {
-                return true;
+                return HostKeyOutcome::Consumed;
             }
             self.dispatch_overlay_key(logical_key, modifiers);
-            return true;
+            return HostKeyOutcome::Consumed;
         }
 
         if state != ElementState::Pressed {
-            return false;
+            return HostKeyOutcome::Ignored;
         }
 
         let Some(logical) = map_winit_key(logical_key) else {
-            return false;
+            return HostKeyOutcome::Ignored;
         };
         let ev = OurioKeyEvent::press(logical, map_winit_modifiers(modifiers));
         let _routed = self.runtime.on_key(&ev);
-        false
+        HostKeyOutcome::Ignored
     }
 
     fn dispatch_overlay_key(&mut self, logical_key: &Key, modifiers: ModifiersState) {
@@ -321,6 +350,9 @@ impl OurioFrontendHost {
 
     /// Forward a mouse input event (in 0-based grid cells) to the active
     /// RenderFrame host bridge when active.
+    ///
+    /// Returns `true` when the open settings panel swallowed the mouse event
+    /// (`OD-C1` / `E649`) so nothing leaks to the terminal PTY.
     pub fn on_mouse_input(
         &mut self,
         state: ElementState,
@@ -328,9 +360,12 @@ impl OurioFrontendHost {
         col: u16,
         row: u16,
         modifiers: ModifiersState,
-    ) {
+    ) -> bool {
         if self.runtime.is_plain() {
-            return;
+            return false;
+        }
+        if self.is_settings_panel_open() {
+            return true;
         }
         let kind = match state {
             ElementState::Pressed => MouseEventKind::Press,
@@ -340,7 +375,7 @@ impl OurioFrontendHost {
             WinitMouseButton::Left => OurioMouseButton::Left,
             WinitMouseButton::Middle => OurioMouseButton::Middle,
             WinitMouseButton::Right => OurioMouseButton::Right,
-            _ => return,
+            _ => return false,
         };
         let ev = MouseInputEvent {
             kind,
@@ -350,6 +385,7 @@ impl OurioFrontendHost {
             modifiers: map_winit_modifiers(modifiers),
         };
         let _routed = self.runtime.on_mouse(&ev);
+        false
     }
 
     /// Drain queued live `RenderFrame` payloads from the socket transport.
@@ -501,26 +537,37 @@ mod tests {
     #[test]
     fn open_overlays_consume_keys_and_closed_overlays_return_false() {
         let mut host = OurioFrontendHost::new(EffectiveStackMode::FullStack);
+        let no_phys =
+            PhysicalKey::Unidentified(rio_window::keyboard::NativeKeyCode::Unidentified);
 
-        // Closed overlays: fast false path so PTY receives keys.
-        assert!(!host.handle_key(
-            ElementState::Pressed,
-            &Key::Character("a".into()),
-            ModifiersState::empty(),
-        ));
+        // Closed overlays: fast Ignored path so PTY receives keys.
+        assert!(!host
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("a".into()),
+                no_phys,
+                ModifiersState::empty(),
+            )
+            .is_consumed());
 
         // Open history palette: printable chars edit query and consume event; Escape closes.
         assert!(host.toggle_history_palette());
-        assert!(host.handle_key(
-            ElementState::Pressed,
-            &Key::Character("g".into()),
-            ModifiersState::empty(),
-        ));
-        assert!(host.handle_key(
-            ElementState::Pressed,
-            &Key::Character("i".into()),
-            ModifiersState::empty(),
-        ));
+        assert!(host
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("g".into()),
+                no_phys,
+                ModifiersState::empty(),
+            )
+            .is_consumed());
+        assert!(host
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("i".into()),
+                no_phys,
+                ModifiersState::empty(),
+            )
+            .is_consumed());
         assert_eq!(
             host.runtime()
                 .workspace()
@@ -529,11 +576,14 @@ mod tests {
                 .query(),
             "gi"
         );
-        assert!(host.handle_key(
-            ElementState::Pressed,
-            &Key::Named(NamedKey::Backspace),
-            ModifiersState::empty(),
-        ));
+        assert!(host
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Named(NamedKey::Backspace),
+                no_phys,
+                ModifiersState::empty(),
+            )
+            .is_consumed());
         assert_eq!(
             host.runtime()
                 .workspace()
@@ -542,11 +592,14 @@ mod tests {
                 .query(),
             "g"
         );
-        assert!(host.handle_key(
-            ElementState::Pressed,
-            &Key::Named(NamedKey::Escape),
-            ModifiersState::empty(),
-        ));
+        assert!(host
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Named(NamedKey::Escape),
+                no_phys,
+                ModifiersState::empty(),
+            )
+            .is_consumed());
         assert!(!host
             .runtime()
             .workspace()
@@ -555,11 +608,14 @@ mod tests {
 
         // Open workspace overview: printable chars update filter and Escape dismisses.
         assert!(host.toggle_overview());
-        assert!(host.handle_key(
-            ElementState::Pressed,
-            &Key::Character("d".into()),
-            ModifiersState::empty(),
-        ));
+        assert!(host
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("d".into()),
+                no_phys,
+                ModifiersState::empty(),
+            )
+            .is_consumed());
         assert_eq!(
             host.runtime()
                 .workspace()
@@ -567,11 +623,14 @@ mod tests {
                 .overview_filter_query(),
             "d"
         );
-        assert!(host.handle_key(
-            ElementState::Pressed,
-            &Key::Named(NamedKey::Escape),
-            ModifiersState::empty(),
-        ));
+        assert!(host
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Named(NamedKey::Escape),
+                no_phys,
+                ModifiersState::empty(),
+            )
+            .is_consumed());
         assert!(!host
             .runtime()
             .workspace()
@@ -582,31 +641,45 @@ mod tests {
     #[test]
     fn ctrl_shift_overlay_keybinds_toggle_overlays_when_active_and_are_noop_in_plain() {
         let ctrl_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        let no_phys =
+            PhysicalKey::Unidentified(rio_window::keyboard::NativeKeyCode::Unidentified);
 
         let mut plain = OurioFrontendHost::new(EffectiveStackMode::Plain);
-        assert!(!plain.handle_key(
-            ElementState::Pressed,
-            &Key::Character("B".into()),
-            ctrl_shift,
-        ));
-        assert!(!plain.handle_key(
-            ElementState::Pressed,
-            &Key::Character("O".into()),
-            ctrl_shift,
-        ));
-        assert!(!plain.handle_key(
-            ElementState::Pressed,
-            &Key::Character("H".into()),
-            ctrl_shift,
-        ));
+        assert!(!plain
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("B".into()),
+                no_phys,
+                ctrl_shift,
+            )
+            .is_consumed());
+        assert!(!plain
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("O".into()),
+                no_phys,
+                ctrl_shift,
+            )
+            .is_consumed());
+        assert!(!plain
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("H".into()),
+                no_phys,
+                ctrl_shift,
+            )
+            .is_consumed());
 
         let mut active = OurioFrontendHost::new(EffectiveStackMode::FullStack);
         // Ctrl+Shift+B toggles sidebar
-        assert!(active.handle_key(
-            ElementState::Pressed,
-            &Key::Character("B".into()),
-            ctrl_shift,
-        ));
+        assert!(active
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("B".into()),
+                no_phys,
+                ctrl_shift,
+            )
+            .is_consumed());
         assert_eq!(
             active
                 .runtime()
@@ -617,21 +690,27 @@ mod tests {
         );
 
         // Ctrl+Shift+O opens workspace overview, pressing Ctrl+Shift+O again closes it
-        assert!(active.handle_key(
-            ElementState::Pressed,
-            &Key::Character("O".into()),
-            ctrl_shift,
-        ));
+        assert!(active
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("O".into()),
+                no_phys,
+                ctrl_shift,
+            )
+            .is_consumed());
         assert!(active
             .runtime()
             .workspace()
             .expect("active workspace")
             .is_overview_open());
-        assert!(active.handle_key(
-            ElementState::Pressed,
-            &Key::Character("O".into()),
-            ctrl_shift,
-        ));
+        assert!(active
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("O".into()),
+                no_phys,
+                ctrl_shift,
+            )
+            .is_consumed());
         assert!(!active
             .runtime()
             .workspace()
@@ -639,21 +718,27 @@ mod tests {
             .is_overview_open());
 
         // Ctrl+Shift+O then Ctrl+Shift+H switches directly to history palette without Escape
-        assert!(active.handle_key(
-            ElementState::Pressed,
-            &Key::Character("O".into()),
-            ctrl_shift,
-        ));
+        assert!(active
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("O".into()),
+                no_phys,
+                ctrl_shift,
+            )
+            .is_consumed());
         assert!(active
             .runtime()
             .workspace()
             .expect("active workspace")
             .is_overview_open());
-        assert!(active.handle_key(
-            ElementState::Pressed,
-            &Key::Character("H".into()),
-            ctrl_shift,
-        ));
+        assert!(active
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("H".into()),
+                no_phys,
+                ctrl_shift,
+            )
+            .is_consumed());
         assert!(!active
             .runtime()
             .workspace()
@@ -666,11 +751,14 @@ mod tests {
             .is_history_palette_open());
 
         // Ctrl+Shift+B toggles sidebar even while an overlay is open
-        assert!(active.handle_key(
-            ElementState::Pressed,
-            &Key::Character("B".into()),
-            ctrl_shift,
-        ));
+        assert!(active
+            .handle_key(
+                ElementState::Pressed,
+                &Key::Character("B".into()),
+                no_phys,
+                ctrl_shift,
+            )
+            .is_consumed());
         assert_eq!(
             active
                 .runtime()

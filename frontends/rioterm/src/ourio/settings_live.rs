@@ -17,7 +17,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ourio_host::ourio_settings_adapter::{
-    elevated_keys_off_default, OurioSettings, SettingsStore, WritableByOthers,
+    elevated_keys_off_default, OurioSettings, SettingEditOp, SettingsError,
+    SettingsStore, WritableByOthers,
 };
 use ourio_host::OurioHostRuntime;
 use rio_backend::event::WindowId;
@@ -367,6 +368,45 @@ impl OurioFrontendHost {
                     }
                 }
                 true
+            }
+        }
+    }
+
+    /// Commit staged settings panel edits via [`SettingsStore::apply_batch`]
+    /// and immediately refresh live settings on success (`OUR-037` Slice C).
+    pub(crate) fn commit_settings_panel_ops(
+        &mut self,
+        ops: &[SettingEditOp],
+        confirm_elevated: bool,
+    ) {
+        let Some(live) = self.live_settings.as_ref() else {
+            if let Some(panel) = self.runtime.settings_panel_mut() {
+                panel.on_commit_failed(&SettingsError::Io(
+                    std::io::ErrorKind::NotConnected,
+                ));
+            }
+            return;
+        };
+        match live.store.apply_batch(ops, confirm_elevated, false) {
+            Ok(_) => {
+                // Clear staged edits before reloading so our own save does not
+                // trigger the OD-C1 dirty external-reload banner.
+                if let Some(current) = self.runtime.settings().cloned() {
+                    if let Some(panel) = self.runtime.settings_panel_mut() {
+                        panel.on_commit_succeeded(&current);
+                    }
+                }
+                let _ = self.reload_settings();
+                if let Some(updated) = self.runtime.settings().cloned() {
+                    if let Some(panel) = self.runtime.settings_panel_mut() {
+                        panel.on_commit_succeeded(&updated);
+                    }
+                }
+            }
+            Err(err) => {
+                if let Some(panel) = self.runtime.settings_panel_mut() {
+                    panel.on_commit_failed(&err);
+                }
             }
         }
     }

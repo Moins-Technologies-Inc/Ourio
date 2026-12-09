@@ -1576,13 +1576,15 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                 if self.ourio_host.is_active() {
                     let (col, row) =
                         crate::ourio::pos_to_cell(route.window.screen.mouse_position(0));
-                    self.ourio_host.on_mouse_input(
+                    if self.ourio_host.on_mouse_input(
                         state,
                         button,
                         col,
                         row,
                         route.window.screen.modifiers.state(),
-                    );
+                    ) {
+                        return;
+                    }
                 }
 
                 if self.config.hide_cursor_when_typing {
@@ -1915,6 +1917,12 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
             }
 
             WindowEvent::CursorMoved { position, .. } => {
+                #[cfg(target_os = "linux")]
+                if self.ourio_host.on_pointer_or_drop_event() {
+                    route.window.winit_window.set_cursor(CursorIcon::Default);
+                    return;
+                }
+
                 if self.config.hide_cursor_when_typing {
                     route.window.winit_window.set_cursor_visible(true);
                 }
@@ -2225,6 +2233,10 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
             }
 
             WindowEvent::MouseWheel { delta, phase, .. } => {
+                #[cfg(target_os = "linux")]
+                if self.ourio_host.is_settings_panel_open() {
+                    return;
+                }
                 if route.path != RoutePath::Terminal
                     || route.window.screen.renderer.confirm_quit.is_active()
                     || route.window.screen.renderer.confirm_paste.is_active()
@@ -2298,13 +2310,25 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                     return;
                 }
                 #[cfg(target_os = "linux")]
-                if self
+                match self
                     .ourio_host
                     .on_keyboard_input(&key_event, route.window.screen.modifiers.state())
                 {
-                    route.window.screen.mark_dirty();
-                    route.request_redraw();
-                    return;
+                    crate::ourio::panel_input::HostKeyOutcome::Ignored => {}
+                    crate::ourio::panel_input::HostKeyOutcome::Consumed => {
+                        route.window.screen.mark_dirty();
+                        route.request_redraw();
+                        return;
+                    }
+                    crate::ourio::panel_input::HostKeyOutcome::OpenRioConfigEditor => {
+                        route.window.screen.mark_dirty();
+                        route.request_redraw();
+                        self.event_proxy.send_event(
+                            RioEventType::Rio(RioEvent::CreateConfigEditor),
+                            window_id,
+                        );
+                        return;
+                    }
                 }
 
                 route.window.screen.context_manager.set_last_typing();
@@ -2351,6 +2375,12 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                             return;
                         }
                         #[cfg(target_os = "linux")]
+                        if self.ourio_host.on_ime_commit(&text) {
+                            route.window.screen.mark_dirty();
+                            route.request_redraw();
+                            return;
+                        }
+                        #[cfg(target_os = "linux")]
                         if self.ourio_host.runtime().is_overview_open()
                             || self.ourio_host.runtime().is_history_palette_open()
                         {
@@ -2364,7 +2394,8 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                         #[cfg(target_os = "linux")]
                         let ourio_modal_open =
                             self.ourio_host.runtime().is_overview_open()
-                                || self.ourio_host.runtime().is_history_palette_open();
+                                || self.ourio_host.runtime().is_history_palette_open()
+                                || self.ourio_host.is_settings_panel_open();
                         #[cfg(not(target_os = "linux"))]
                         let ourio_modal_open = false;
 
@@ -2411,6 +2442,10 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                 }
             }
             WindowEvent::Touch(touch) => {
+                #[cfg(target_os = "linux")]
+                if self.ourio_host.on_pointer_or_drop_event() {
+                    return;
+                }
                 on_touch(route, touch, &mut self.router.clipboard);
             }
 
@@ -2504,6 +2539,10 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
             }
 
             WindowEvent::DroppedFile(path) => {
+                #[cfg(target_os = "linux")]
+                if self.ourio_host.on_pointer_or_drop_event() {
+                    return;
+                }
                 if route.window.screen.renderer.assistant.is_active() {
                     return;
                 }

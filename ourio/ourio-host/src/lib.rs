@@ -24,6 +24,8 @@ pub mod draw_list;
 pub mod renderframe_bridge;
 pub mod services_host;
 mod settings_apply;
+pub mod settings_panel;
+mod settings_panel_types;
 pub mod transport;
 pub mod workspace_host;
 
@@ -44,6 +46,10 @@ pub use ourio_switcher::{OverviewKey, SidebarMode};
 pub use ourio_viewport_policy::WindowVisibility;
 pub use renderframe_bridge::{RenderFrameHostBridge, RoutedKeyInput, RoutedMouseInput};
 pub use services_host::{HostRuntimeMode, NoopSniTransport, OurioHostRuntime};
+pub use settings_panel::{
+    ElevatedConfirmPrompt, PanelInputMode, PanelKey, PanelOutcome, SECTIONS, SectionTab,
+    SettingsPanelState, SettingsRowView,
+};
 pub use transport::RenderFrameTransportHandle;
 pub use workspace_host::{SidebarDock, WorkspaceHostController};
 

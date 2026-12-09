@@ -367,13 +367,95 @@ fn resolve_with_user_patch(
     resolve_layers(&layers)
 }
 
-fn check_elevated_confirmation(
+/// In-memory preview of a batch of [`SettingEditOp`] applied to a baseline
+/// [`OurioSettings`], including `OD-S5 A` elevation detection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InMemoryBatchPreview {
+    /// Resulting effective settings after applying all ops.
+    pub after: OurioSettings,
+    /// Deterministically sorted effective changes.
+    pub changes: Vec<crate::preview::SettingChange>,
+    /// Elevated keys moved off their safe default by this batch.
+    pub elevated_keys: Vec<String>,
+    /// New `SecurityNotice` diagnostics introduced by this batch.
+    pub new_security_notices: Vec<ValidationDiagnostic>,
+}
+
+/// Computes an in-memory validated preview of `ops` applied on top of `current`,
+/// applying the exact same `OD-S5 A` elevation and `SecurityNotice` checks as
+/// [`SettingsStore::apply_batch`] without touching disk.
+///
+/// # Errors
+///
+/// Returns [`SettingsError`] if any op is invalid, forbidden, or fails validation.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_settings_adapter::{OurioSettings, SettingEditOp, preview_in_memory_ops};
+///
+/// let current = OurioSettings::default();
+/// let ops = vec![SettingEditOp::Set {
+///     key: "terminal.ourio.zellij.osc52_read".to_owned(),
+///     raw_value: "true".to_owned(),
+/// }];
+/// let res = preview_in_memory_ops(&current, &ops).expect("preview");
+/// assert_eq!(res.elevated_keys, vec!["terminal.ourio.zellij.osc52_read"]);
+/// ```
+pub fn preview_in_memory_ops(
+    current: &OurioSettings,
+    ops: &[SettingEditOp],
+) -> Result<InMemoryBatchPreview, SettingsError> {
+    let prepared = prepare_ops(ops)?;
+    let before_diagnostics = validate(current).unwrap_or_default();
+    let baseline_toml = render_redacted_toml(current)?;
+    let mut doc = baseline_toml
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| SettingsError::FileParse { line: 0, column: 0 })?;
+
+    for op in &prepared {
+        match op {
+            PreparedOp::Set {
+                section,
+                field,
+                item,
+            } => apply_set_in_doc(&mut doc, section, field, item.clone()),
+            PreparedOp::Unset { section, field } => {
+                apply_unset_in_doc(&mut doc, section, field);
+            }
+        }
+    }
+
+    let candidate_text = doc.to_string();
+    let candidate_patch = parse_settings_file(&candidate_text)?;
+    let after = resolve_layers(&[ConfigLayer::new(
+        LayerKind::User,
+        SETTINGS_FILE_NAME,
+        candidate_patch,
+    )]);
+    let after_diagnostics = validate(&after)?;
+    let changes = diff_settings(current, &after);
+    let (elevated_keys, new_security_notices) = collect_elevated_requirements(
+        &after,
+        &changes,
+        &before_diagnostics,
+        &after_diagnostics,
+    );
+
+    Ok(InMemoryBatchPreview {
+        after,
+        changes,
+        elevated_keys,
+        new_security_notices,
+    })
+}
+
+fn collect_elevated_requirements(
     after: &OurioSettings,
     changes: &[crate::preview::SettingChange],
     before_diagnostics: &[ValidationDiagnostic],
     after_diagnostics: &[ValidationDiagnostic],
-    confirm_elevated: bool,
-) -> Result<(), SettingsError> {
+) -> (Vec<String>, Vec<ValidationDiagnostic>) {
     let defaults = OurioSettings::default();
     let elevated_keys: Vec<String> = changes
         .iter()
@@ -396,6 +478,23 @@ fn check_elevated_confirmation(
         })
         .cloned()
         .collect();
+
+    (elevated_keys, new_notices)
+}
+
+fn check_elevated_confirmation(
+    after: &OurioSettings,
+    changes: &[crate::preview::SettingChange],
+    before_diagnostics: &[ValidationDiagnostic],
+    after_diagnostics: &[ValidationDiagnostic],
+    confirm_elevated: bool,
+) -> Result<(), SettingsError> {
+    let (elevated_keys, new_notices) = collect_elevated_requirements(
+        after,
+        changes,
+        before_diagnostics,
+        after_diagnostics,
+    );
 
     if !confirm_elevated && (!elevated_keys.is_empty() || !new_notices.is_empty()) {
         return Err(SettingsError::ElevatedConfirmationRequired {

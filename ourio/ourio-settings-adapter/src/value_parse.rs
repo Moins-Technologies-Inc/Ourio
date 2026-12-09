@@ -5,6 +5,27 @@ use crate::redact::redact_personal_paths;
 use crate::schema::{Constraint, SettingValue, ValueType, descriptor_for};
 use crate::store::FORBIDDEN_FILE_SETTING;
 
+/// Validates a raw CLI/panel string value against `key`'s schema type and
+/// constraints without exposing `toml_edit` internals.
+///
+/// # Errors
+///
+/// Returns [`SettingsError::CredentialStorageForbidden`], [`SettingsError::UnknownKey`],
+/// or [`SettingsError::InvalidValue`] with a static, value-free reason.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_settings_adapter::validate_raw_setting_value;
+///
+/// assert!(validate_raw_setting_value("terminal.ourio.ui.sidebar_width_px", "320").is_ok());
+/// assert!(validate_raw_setting_value("terminal.ourio.ui.sidebar_width_px", "999").is_err());
+/// ```
+pub fn validate_raw_setting_value(key: &str, raw: &str) -> Result<(), SettingsError> {
+    let _ = parse_cli_value(key, raw)?;
+    Ok(())
+}
+
 /// Parses a CLI/panel raw string value according to `key`'s schema type and
 /// constraints into a [`toml_edit::Item`].
 ///

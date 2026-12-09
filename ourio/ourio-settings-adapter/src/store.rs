@@ -55,6 +55,22 @@ pub const STACK_FALLBACK_FILE_NAME: &str = "stack.toml";
 /// ```
 pub const MAX_SETTINGS_FILE_BYTES: u64 = 256 * 1024;
 
+/// Returns `true` when `key` is forbidden from plaintext settings file storage
+/// (for example `terminal.ourio.atuin.sync_token`, E615).
+///
+/// # Examples
+///
+/// ```
+/// use ourio_settings_adapter::is_forbidden_file_setting;
+///
+/// assert!(is_forbidden_file_setting("terminal.ourio.atuin.sync_token"));
+/// assert!(!is_forbidden_file_setting("terminal.ourio.ui.overview_grid"));
+/// ```
+#[must_use]
+pub fn is_forbidden_file_setting(key: &str) -> bool {
+    key == FORBIDDEN_FILE_SETTING
+}
+
 pub(crate) const FORBIDDEN_FILE_SETTING: &str = "terminal.ourio.atuin.sync_token";
 const SYNC_TOKEN_FIELD: &str = "sync_token";
 

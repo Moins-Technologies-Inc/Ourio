@@ -40,6 +40,7 @@ pub use crate::explain::{
     ConfigLayer, LayerContribution, LayerKind, SettingExplanation, explain,
     resolve_layers,
 };
+pub use crate::extract::extract_setting_value;
 pub use crate::model::{
     AtuinHistoryScope, AtuinQueryBackend, AtuinSettings, AtuinSettingsPatch,
     AutomationSettings, AutomationSettingsPatch, LinksSettings, LinksSettingsPatch,
@@ -63,8 +64,12 @@ pub use crate::schema::{
 };
 pub use crate::store::{
     MAX_SETTINGS_FILE_BYTES, ReloadOutcome, SETTINGS_FILE_NAME, STACK_FALLBACK_FILE_NAME,
-    SettingsStore, WritableByOthers,
+    SettingsStore, WritableByOthers, is_forbidden_file_setting,
 };
-pub use crate::store_write::{SettingEditOp, WriteOutcome};
+pub use crate::store_write::{
+    InMemoryBatchPreview, SettingEditOp, WriteOutcome, preview_in_memory_ops,
+};
 pub use crate::validate::{validate, validate_toml};
-pub use crate::value_parse::{format_setting_value_text, redact_setting_value};
+pub use crate::value_parse::{
+    format_setting_value_text, redact_setting_value, validate_raw_setting_value,
+};
