@@ -5,7 +5,7 @@
 //! allocations, zero syscalls, and zero stderr writes.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -17,6 +17,7 @@ static VULKAN_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FIRST_PRESENT_STARTED: AtomicBool = AtomicBool::new(false);
 static FIRST_PRESENT_COMPLETED: AtomicBool = AtomicBool::new(false);
 static FIRST_RECREATE_STARTED: AtomicBool = AtomicBool::new(false);
+static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
 /// Parse an environment variable value without allocating.
 #[inline]
@@ -237,6 +238,29 @@ pub fn span_first_present() -> PhaseCursor {
 #[must_use]
 pub fn first_present_completed() -> bool {
     FIRST_PRESENT_COMPLETED.load(Ordering::Acquire)
+}
+
+/// Pure counting step: add one to `counter` only while tracing is enabled.
+///
+/// When `enabled` is `false` the counter is neither read nor written.
+#[inline]
+pub fn count_if(enabled: bool, counter: &AtomicU64) {
+    if enabled {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Count one Vulkan present the swapchain accepted (single enabled-flag load when off).
+#[inline]
+pub fn note_present() {
+    count_if(is_enabled(), &PRESENTS);
+}
+
+/// Counter of accepted Vulkan presents since tracing was enabled (stays 0 when off).
+#[inline]
+#[must_use]
+pub fn present_counter() -> &'static AtomicU64 {
+    &PRESENTS
 }
 
 /// Guard the first Vulkan `recreate_swapchain` call.

@@ -396,6 +396,8 @@ impl<T: EventListener + Clone + std::marker::Send + 'static> ContextManager<T> {
                 }
             };
         }
+        #[cfg(target_os = "linux")]
+        crate::ourio::startup_trace::on_pty_child_spawned();
 
         #[cfg(not(target_os = "windows"))]
         let main_fd = pty.child.id.clone();

@@ -128,3 +128,134 @@ Evidence-graded options for attacking the `~203–214 ms` Vulkan init floor (no 
 3. **H1 is the highest-leverage next slice for stack mode:** overlapping `ContextManager::start` with `Sugarloaf::new` targets `~185–200 ms` of stack-mode shell-start delay (none in plain mode for a fast shell; Zellij's draw time after shell start unmeasured).
 4. **Defer Slice 2 (H2) and skip H3:** H2's `12.3–12.6 ms` ceiling is undecidable against `21–29 ms` `first_frame_commit_ms` IQR and `±15–25 ms` Vulkan variance (and does not justify `unsafe` FFI + 2 reviewers); H3 (`1.88–1.92 ms`) fails its `5 ms` gate.
 5. **For owner decision `OD-1` (Slice 3):** `OD-1` would skip only `vk_shared_drop` (about **41–42 ms** at exit, `min 34.9 ms`), and it is **not user-visible** because the window is unmapped before that teardown work runs inside `routes.remove(&window_id)` (`Application::exiting()` is `0.00 ms`).
+
+## 9. Zellij Start-Up Decomposition (OUR-040, Slice 0, AC-0)
+
+Plan: `plans/ouro-terminal/OUR-040-parallel-shell-start.md` in the hub (sections 1.9 and 7). Base: `bc6ee0a571` (`ourio-v0.1.2`) plus the Slice 0 trace points; no start-up order was changed.
+Execution host: **the workstation** (hardware as in the header; Linux `6.18.65-1-lts`), Zellij `0.46.1`, Python `3.14.10`, sway `1.12` (trace run only).
+Raw data, kept outside the repository: `<artifacts>/ourio/perf-101/our040-s0/` (`probe-r1` to `probe-r8`, one `probe_runs.json` per batch; `trace/trace_phases.json`; `evidence/`; `analyse.py` and `analyse_review.py` recompute every figure of this section from those files; `SCRUB-NOTE.md` lists the path replacements made in the logs).
+
+### 9.1 Method
+
+- **Probe:** `scripts/ourio-zellij-start-probe.py` starts `zellij --config-dir <dir>` (the managed default configuration) in a bare PTY: no compositor, no Ourio. Home, configuration, data, cache and socket directories are private; the private home is kept between runs, so the plug-in cache is warm (2 warm-up rounds, as in section 2).
+- **Replies:** the probe classifies each query Zellij writes and answers from a fixed table in the forms Ourio's terminal core uses (foreground `#123456`, background `#abcdef`, cell 9 x 20 px, 88 x 24 cells, after the resize 213 x 54). These sizes are synthetic, not Ourio's.
+- **Arms:** `immediate` (AC-0 item 1); `today` (immediate replies and a resize 4 ms after spawn; the product's own first resize ends 2.46 ms after spawn, 9.7); `212`, `500`, `1000`, `2000`: every reply from the first main-thread-only query on is held until T ms after spawn, then released in order, then one resize (0.05 ms later, median).
+- **Pane's shell:** a helper that writes to a FIFO at once (shell-start time, the method of `shell_ready_ms`), then reads its input until T + 2 s (nobody types, so every byte is a stray), then asks Zellij for colours and sizes and reads the size of its own PTY.
+- **Controls** (5 runs each per batch): `typed` (the probe types 3 bytes; the counter reports 3 in 15 of 15), `never` (no reply at all; colours and pixel size wrong in 15 of 15), `1000-noresize` (late replies without a resize), `background` (server only).
+- **Stored:** labels, counts and numbers only; no bytes read from the PTY. Every started process was killed and checked after each run: 0 left over in 1,138 runs (all batches).
+- **Load gate:** 1-minute load at most 12, 30 minutes of waiting per batch, then the batch goes on. Three AC-0 batches were recorded because the host was busy with other work: `r1` (45 of 140 recorded runs inside the gate, load 6.88 to 69.86), `r2` (104 of 140, 4.66 to 31.80), `r5` (140 of 140, 2.77 to 9.11). The batch with the most runs inside the gate is the primary one (`r5`); the others are shown after it. No run was removed.
+
+### 9.2 AC-0 Results
+
+Batch `r5`, 2 warm-ups and 20 recorded runs per arm, arms interleaved, load 2.77 to 9.11 (0 of 140 over 12). Slow-down = paired per round, arm minus `immediate`.
+
+| Arm | Shell start med (ms) | Min | IQR | Max | Slow-down med (IQR; min to max) | Stray bytes in pane | Colours right [a] | Pixel size right | Pane left at old size |
+|---|---:|---:|---:|---:|---|---:|---:|---:|---:|
+| `immediate` | 213.40 | 205.07 | 8.85 | 230.33 | reference | 0 | 20/20 | 20/20 | no resize |
+| `today` | 211.61 | 200.68 | 12.59 | 290.84 | -0.81 (15.26; -23.83 to +77.88) | 0 | 20/20 | 20/20 | 0/20 |
+| `212` | 212.39 | 204.64 | 6.19 | 248.37 | **+0.30** (10.00; -18.96 to +37.99) | **0** | 20/20 | 20/20 | **1/20** |
+| `500` | 210.71 | 201.82 | 9.36 | 234.97 | -2.20 (12.31; -14.03 to +27.33) | **0** | 20/20 | 20/20 | 0/20 |
+| `1000` | 212.05 | 201.22 | 13.63 | 265.70 | -0.56 (8.99; -22.38 to +57.38) | **0** | 20/20 | 20/20 | 0/20 |
+| `2000` | 214.05 | 204.57 | 12.70 | 238.87 | -0.28 (16.37; -20.94 to +32.18) | **0** | 20/20 | 20/20 | 0/20 |
+
+[a] In the held arms this column cannot fail: Zellij forwards the pane's colour queries to the outer terminal (9.3) and the probe answers them fresh, after the release. It can fail only when the terminal does not answer at all (the `never` control).
+
+Replies were really held in 20 of 20 runs of each held arm (9 replies per run, released at T + 0.08 ms, median; at most T + 0.48 ms).
+
+Earlier batches (same arms, 20 recorded runs each; most runs outside the gate):
+
+| Batch | Runs inside gate | `212` shell med (ms) | `212` slow-down med (IQR) | Stray bytes, any held arm | Colours and pixel size right | Pane left at old size (`212` / `500` / `1000` / `2000`) |
+|---|---:|---:|---|---:|---|---|
+| `r1` | 45/140 | 224.18 | +1.91 (37.27) | 0 | 80/80 | 2/20, 1/20, 0/20, 0/20 |
+| `r2` | 104/140 | 223.97 | +1.25 (48.18) | 0 | 80/80 | 5/20, 1/20, 0/20, 0/20 |
+
+In `r1` and `r2` the replies were really held in 19, 20, 19, 19 and in 18, 20, 20, 20 of the 20 runs (`212`, `500`, `1000`, `2000`); in the others Zellij's queries came after T. Of the 7 runs left at the old size in the `212` arm of these two batches, 3 were such not-held runs (1 in `r1`, 2 in `r2`), which is case 1 of 9.5.
+
+"Pane left at old size" is not one of the three checks AC-0 names; see 9.5.
+
+### 9.3 What Zellij Writes and What It Waits For
+
+- **Queries, in wire order** (the same in 1,123 of 1,123 runs): colour scheme, **text-area size in pixels** (main-thread-only), cell size in pixels, background colour, foreground colour, mode 2026, two graphics queries, program status, mode 2027, primary device attributes. All arrive in one write, 92.61 ms after spawn (median, `immediate`; min 87.65). The fence therefore goes up with Zellij's first query and holds all 9 answers.
+- **Bytes before the first reply:** 323 (min 281, max 333) with immediate replies. With held replies Zellij does not wait: it had written 6,618 to 7,777 bytes (medians, `500` to `2000`) and started the shell before any answer came. The plan's 1 MiB read buffer is far from a limit.
+- **Late replies are used, not typed:** no byte reached the pane's shell in any of the 418 recorded runs with held replies (T from 100 to 2000 ms and never, all batches). In `1000-noresize` the pane's PTY carries the right pixel size afterwards (15 of 15); in `never` it carries 0 x 0.
+- **Plan hypothesis 16 is false for 0.46.1:** Zellij does not answer a pane's colour and pixel queries from stored values. It forwards each one to the outer terminal, followed by a device-attributes query, and passes the answer back (for the text area: the whole terminal's, not the pane's). So the colour check can only fail when the terminal does not answer at that moment. What Zellij stores is the pixel size it writes into the pane's PTY; "pixel size right" above includes that value.
+- After a resize Zellij asks for the text-area and cell pixel sizes again.
+
+### 9.4 Server Start Versus Client Attach
+
+| Step (batch `r5`, `immediate`, n = 20) | Median (ms) | Min | IQR |
+|---|---:|---:|---:|
+| Spawn to server socket present | 91.01 | 86.24 | 4.70 |
+| Spawn to first byte from the client (the queries follow 1.15 ms later, paired median) | 91.24 | 86.53 | 4.45 |
+| Server socket present to shell start | 120.57 | 114.27 | 6.20 |
+| Spawn to shell start | 213.40 | 205.07 | 8.85 |
+| Server only (`attach --create-background`, n = 5): spawn to shell start | 212.10 | 196.44 | 4.25 |
+
+The shell starts as late with no client and no terminal at all as with one. The time after our spawn is the server's own (about 91 ms until it listens, about 121 ms more until the shell runs); the client and the terminal's answers are not on that path. This agrees with the 0 ms slow-down of 9.2.
+
+### 9.5 Finding Outside the AC-0 Rule: a Resize During Zellij's Start Can Be Lost
+
+In some runs the pane stayed at the size from before the resize (88 x 22 cells in a 213 x 54 terminal) until the end of the run, 2 s later. Two separate cases:
+
+1. **Immediate replies, resize only** (`r3`, `r4`, `r6`, `r7`; 460 recorded runs, resize from 10 to 400 ms after spawn, load 0.12 to 9.35). A resize shortly before the client's first output is lost: 116 of 116 between 30 and 0 ms before it, 20 of 50 between 40 and 30 ms before, 3 of 9 up to 5 ms after. Further away: 1 of 85 earlier, 0 of 200 later. By time after spawn on this host: 50 ms 0/20, 55 ms 9/20, 60 ms 17/20, 65 to 85 ms 100/100, 90 ms 14/20, 100 ms 0/20. In these runs Zellij did not ask for the pixel sizes again (0 of 140 lost runs). The 10 lost runs of the held arms in which nothing was held belong here too (0 of 10 asked again; 9 of them within 27 ms before to 2 ms after the first output, one 92 ms before it on the busy host).
+2. **Held replies released together with the resize** (`r1`, `r2`, `r5`, `r6`, `r8`; 388 recorded runs in which replies were really held). Here Zellij did ask for the pixel sizes again (102 of 103 lost runs) and received the new ones, and the pane still kept the old size. What decides is T relative to Zellij's shell start:
+
+   | T (release and resize) relative to Zellij's shell start | Pane left at old size |
+   |---|---:|
+   | more than 100 ms before | 3/27 |
+   | 20 to 100 ms before | **100/112** |
+   | 0 to 20 ms before | 0/50 |
+   | after | 0/199 |
+
+   The first loss lies 24.9 ms before shell start; between 25 and 80 ms before, 98 of 100 runs lost the resize. By T on a calm host, held runs only (`r5`, `r6`, load 2.77 to 9.11): 100 ms 0/15, 150 ms 17/19, 175 ms 19/20, 190 ms 9/20, 212 ms 1/20. (At 100 ms the 5 runs where the queries came after T all lost the resize: case 1.) The same resize with immediate replies was never lost at 175 and 190 ms (0 of 40).
+3. **Order at T does not matter** (`r8`, resize first, replies 0.04 ms later, load 7.15 to 11.95; held runs only): 150 ms 19/20, 175 ms 19/19, 190 ms 12/20, 212 ms 1/20.
+
+**What this means for design A.** Figures from the trace of 9.7 (stack mode, n = 20):
+
+- **Today's order is safe.** The first resize starts 0.71 ms and ends 2.46 ms after the spawn (medians; latest end 9.13 ms). In the probe a resize 4 ms after spawn was never lost (0 of 60), nor one at 10 to 40 ms (0 of 80).
+- **Design A puts the resize next to the cliff.** With the spawn moved to the start of `sugarloaf_new`, the first resize would start about 224 ms after the spawn (median; minimum 196), and the held replies are released at about the same moment. Zellij's shell starts about 210 ms after the spawn (median; 187 to 220). At the median that is about 13 ms on the safe side and about 33 ms from the band above. Paired per run: in 5 of the 20 traced runs the resize would already come before the shell start (by up to 14.1 ms), 11 ms from the first loss observed.
+- **A slip of about 35 ms moves the typical start into the band where almost every run lost the resize.** Things that shift the two times against each other: CPU contention between Zellij and Vulkan set-up (not measured here), a busy host, a cold cache, a faster GPU set-up. The probe shows the effect of a busy host alone at T = 212 ms: 1/20 held runs lost on the calm host, 1/19 and 3/18 on the busy one.
+- **Spawning after device selection would be worse.** That window is about 118 ms (115 ms in plain mode); the resize would start about 123 ms after the spawn (minimum 101), about 86 ms before the shell start: inside the band in 16 of the 20 traced runs (2 earlier still, 2 within 20 ms of the shell start).
+- Not shown by the probe: Ourio's real order and spacing of release and resize, and whether releasing the replies well before the resize avoids case 2 (not tried).
+
+### 9.6 AC-0 Verdict
+
+- **Predicted gain** (212 ms minus the paired slow-down of the `212` arm, batch `r5`, n = 20): median **211.70 ms**, quartiles 207.30 to 217.30, min 174.01, max 230.96. Other batches: `r2` 210.75 (quartiles 175.67 to 223.85, min -130.02, max 245.82), `r1` 210.09 (189.69 to 226.96, min -1.52, max 376.58).
+- **Stop conditions as written** (a reply byte in the pane's shell, or colours or pixel size wrong, in an arm up to 1000 ms): none, in all three batches. The `2000` arm is clean too. The colour check has no force in the held arms (note [a] of 9.2).
+- **Verdict: no named stop condition; owner decision (9.5).** The rule's three checks pass and the gain is above 100 ms, but this is not recorded as a Go: design A as planned places the resize and the release about 13 ms from a timing band in which Zellij 0.46.1 lost the resize in 100 of 112 runs, and the rule does not name that fault. In the affected runs every value Zellij reports is consistent, but for the old size. If "pixel size wrong" is read to include it, the `212` arm fails in all three batches (1, 2 and 5 of 20) and `500` in two (1 of 20 each), and the rule says Stop. The plan treats the subject under AC-5 and owner brief OD-P4, which was not asked. The probe's `summary` command still prints `go`: it implements the rule as written and nothing more.
+- Not covered, as the plan says: CPU contention between Zellij and Vulkan set-up (AC-2 only).
+
+### 9.7 New Trace Points in Ourio
+
+Release build in the private headless compositor of section 1, 2 warm-ups and 20 recorded runs per mode, `WAYLAND_DEBUG=client` on, load 7.50 to 11.74 (0 of 40 over 12). In-process times from `main_start`; `shell_ready_ms` is the external clock from launch.
+
+| Mark or difference | Plain med (ms) | Min | IQR | Stack med (ms) | Min | IQR |
+|---|---:|---:|---:|---:|---:|---:|
+| `sugarloaf_new` start | 13.72 | 12.89 | 0.96 | 13.88 | 12.04 | 0.38 |
+| `context_manager_start` start | 231.19 | 209.77 | 31.85 | 233.77 | 205.92 | 18.82 |
+| Window between the two (what the spawn could move) | 217.57 | 196.18 | 30.07 | 219.51 | 191.99 | 18.44 |
+| `pty_child_spawned` (new) | 234.88 | 213.09 | 32.03 | 237.17 | 209.31 | 18.92 |
+| `first_frame_present_return` | 243.20 | 220.61 | 31.85 | 244.32 | 216.55 | 18.86 |
+| `first_child_damage_handled` (new) | 243.23 | 220.65 | 31.83 | 320.24 | 288.73 | 25.68 |
+| `first_present_with_child_output` (new; earlier definition [b]) | 244.23 | 221.64 | 31.66 | 321.20 | 289.48 | 26.10 |
+| `first_child_damage_handled` minus `pty_child_spawned` | 7.56 | 6.91 | 0.20 | 83.18 | 67.78 | 5.74 |
+| `shell_ready_ms` minus `pty_child_spawned` (two clocks) | 3.81 | 3.50 | 0.21 | 210.41 | 187.26 | 9.51 |
+| `shell_ready_ms` | 238.67 | 217.22 | 31.61 | 448.28 | 408.82 | 25.30 |
+
+- Each new mark appears once in 40 of 40 runs. With `OURIO_STARTUP_TRACE` unset the same binary writes 0 stderr bytes (`check-quiet`).
+- The first resize (`first_resize`) starts 0.71 ms and ends 2.46 ms after `pty_child_spawned` in stack mode (medians, n = 20; min 0.66 and 1.75, max 1.03 and 9.13).
+- `first_child_damage_handled` is the first `TerminalDamaged` event of the process, whichever window or context it belongs to; with one start-up window that is the first child's.
+- [b] `first_present_with_child_output` was corrected after this run. Then it was written at the end of the first redraw that began after the child damage once any frame had been presented, even if that redraw presented nothing. Now it needs a Vulkan present accepted by the swapchain during that redraw (`sugarloaf/src/context/vulkan.rs`, one inserted line). The row above is the earlier definition and was not measured again in stack mode (no new Zellij runs). Check of the corrected mark, plain mode, same private compositor, terminal left running 4 s: each of the three new marks once in 10 of 10 runs, the present 0.94 to 4.64 ms after the damage (median 1.13; load 19 to 28, outside the gate, so no timing claim). Under the benchmark, on a busy host (load 44 to 45, gate timed out), the corrected mark appeared in 3 of the 15 runs that reached the damage mark: the benchmark stops the terminal as soon as it has the first frame and the shell start, which can come before the mark. Changing that belongs to `scripts/ourio-startup-bench.py` and was not done.
+- Zellij needs the same time under Ourio as in the bare PTY: 210.41 ms from spawn to shell start here, 213.40 ms in 9.2.
+- The window is 219.51 ms at this commit (the plan's 212 ms was read from the older raw data). The predicted gain keeps the plan's 212 ms.
+
+### 9.8 Limits and Unverified Items
+
+- **`pty_first_event` is dropped, pending a plan amendment.** The plan places it in "the frontend's event-listener implementation" without editing `rio-vt`. The only implementation the frontend uses is `EventProxy` in `rio-vt/src/event/mod.rs`, and that crate has no access to the tracer without a new feature link. What it was to show is covered by `first_child_damage_handled` minus `pty_child_spawned` (9.7) and by the probe's time of the first output (9.4).
+- In the probe the held answers carry the size from before the resize, and the two events of instant T are 0.05 ms apart. Ourio's real order and spacing are not verified. Not tried: replies released well before the resize.
+- The reason for either lost-resize case inside Zellij is not established; only the timing is measured. Other Zellij versions were not tested.
+- The tracer records no sizes: that the resize ending 2.46 ms after the spawn is the one carrying the tiled size is not verified.
+- "Synchronized output in use" was seen in every run with a redraw after the replies (360 of 360 in the six arms of the three AC-0 batches); in `1000-noresize` nothing is redrawn after the release, so it cannot be seen there.
+- Timings under load (`r1`, `r2`) are noisy: single runs up to 5,392 ms. Medians and paired differences are used throughout.
+- The probe gained fields and arm names between batches (`r1` has no `resize_applied` field; `analyse.py` derives it from the stored PTY size). The run logic did not change.
+- Not measured: Intel GPU, a machine with few cores, Atuin (absent on the workstation).
