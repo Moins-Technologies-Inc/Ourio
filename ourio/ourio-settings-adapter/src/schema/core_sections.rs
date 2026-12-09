@@ -1,7 +1,7 @@
 //! Schema descriptors for Stack, UI, and Zellij settings sections.
 
 use super::{
-    BREADCRUMB_STACK, BREADCRUMB_UI, BREADCRUMB_ZELLIJ, Constraint, DescSpec,
+    ApplyScope, BREADCRUMB_STACK, BREADCRUMB_UI, BREADCRUMB_ZELLIJ, Constraint, DescSpec,
     SecurityImpact, SettingValue, ValueType, enum_vec,
 };
 
@@ -23,7 +23,7 @@ fn stack_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::OneOf(stack_modes),
             description: "Default Ourio launch stack mode (default: Ourio + Zellij + Atuin, or plain).",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -34,7 +34,7 @@ fn stack_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Allow the --plain CLI escape hatch to bypass Zellij and Atuin.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -45,7 +45,7 @@ fn stack_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Opt-in non-destructive migration of existing terminal configuration.",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -56,7 +56,7 @@ fn stack_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Optional explicit shell binary name or normalized path for new panes.",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextWindow,
             security_impact: SecurityImpact::Low,
         },
     ]
@@ -74,7 +74,7 @@ fn ui_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::OneOf(sidebar_positions),
             description: "Workspace switcher sidebar dock position.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -85,7 +85,7 @@ fn ui_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::IntRange { min: 120, max: 640 },
             description: "Workspace switcher sidebar width in logical pixels.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -96,7 +96,7 @@ fn ui_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable the workspace overview grid view.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -107,7 +107,7 @@ fn ui_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable UI transition animations.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -118,7 +118,7 @@ fn ui_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Reduce or suppress UI motion effects for accessibility.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -129,7 +129,7 @@ fn ui_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Synchronize Ourio color theme with desktop theme changes.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -140,7 +140,7 @@ fn ui_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable quake-style top-edge dropdown terminal window mode.",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextWindow,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -151,7 +151,7 @@ fn ui_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Display an Ourio status icon in the desktop system tray.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -162,7 +162,7 @@ fn ui_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::OneOf(widgets_policies),
             description: "Policy governing whether custom UI widgets may be enabled.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -173,7 +173,7 @@ fn ui_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::IdentifierPattern,
             description: "Enabled UI widget identifiers (requires widgets_policy = \"unlocked\").",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
     ]
@@ -191,7 +191,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::OneOf(zellij_modes),
             description: "Zellij multiplexer integration mode (managed, attach, or off).",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -202,7 +202,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::IdentifierPattern,
             description: "Default Zellij layout name loaded for new sessions.",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -213,7 +213,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Serialize pane viewport on detach (false preserves clean alt-screen recovery).",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -224,7 +224,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Prevent off-screen attached clients from clamping active viewport dimensions.",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -235,7 +235,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::OneOf(render_modes),
             description: "Zellij rendering pipeline (phase1-bridge default or phase2-renderframe opt-in).",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -246,7 +246,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Trust OSC 7 working-directory reporting from Zellij panes.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -257,7 +257,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Trust OSC 52 clipboard write sequences from Zellij panes.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -268,7 +268,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Allow OSC 52 clipboard read sequences from Zellij panes (elevated security notice).",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Elevated,
         },
         DescSpec {
@@ -279,7 +279,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Trust OSC 133 semantic shell prompt markers.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -290,7 +290,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Trust OSC 7501 Ourio extended control sequences.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -301,7 +301,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Trust Kitty graphics protocol image sequences inside Zellij panes.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -312,7 +312,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Allow Kitty file transfer protocol sequences from Zellij panes (opt-in).",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Elevated,
         },
         DescSpec {
@@ -323,7 +323,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Allow raw DCS passthrough sequences from Zellij panes (opt-in).",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Elevated,
         },
         DescSpec {
@@ -334,7 +334,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Allow raw CSI passthrough sequences from Zellij panes (opt-in).",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Elevated,
         },
         DescSpec {
@@ -345,7 +345,7 @@ fn zellij_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable opt-in native Zellij plugin bridge (ourio.ui.v1).",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Elevated,
         },
     ]

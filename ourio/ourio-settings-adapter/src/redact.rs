@@ -1,5 +1,7 @@
 //! Privacy redaction helpers for exported diagnostics, explanations, and previews.
 
+use crate::error::{DiagnosticSeverity, SettingsError};
+
 /// Redacts Unix, macOS, and Windows personal home-directory prefixes in exported strings.
 ///
 /// Scans at string start or after `:`, `=`, `"`, `'`, `(`, `[`, whitespace, `file://`,
@@ -8,8 +10,18 @@
 /// `<Drive>:[/\]Users[/\]<user>`, collapsing repeated slashes, stopping at path-token
 /// delimiters (`:`, `;`, `,`, `"`, `'`, `)`, `]`), and rejecting `.` or `..` username
 /// segments.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_settings_adapter::redact_personal_paths;
+///
+/// let personal = ["", "home", "someone", "bin", "fish"].join("/");
+/// assert_eq!(redact_personal_paths(&personal), "~/bin/fish");
+/// assert_eq!(redact_personal_paths("/usr/bin/fish"), "/usr/bin/fish");
+/// ```
 #[must_use]
-pub(crate) fn redact_personal_paths(input: &str) -> String {
+pub fn redact_personal_paths(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut pos = 0;
 
@@ -47,6 +59,51 @@ pub(crate) fn redact_personal_paths(input: &str) -> String {
     }
 
     out
+}
+
+/// Renders a [`SettingsError`] for logs, notices and command output without
+/// any file content.
+///
+/// A raw TOML parse error echoes the offending source line and value, so it is
+/// reduced to a fixed sentence; a validation error is reduced to the keys and
+/// codes of its blocking diagnostics. Nothing a user typed into the file is
+/// returned.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_settings_adapter::{parse_patch_toml, sanitize_parse_error};
+///
+/// let err = parse_patch_toml("[terminal.ourio.ui]\nsidebar_width_px = \"secret\"\n")
+///     .expect_err("type error");
+/// assert_eq!(sanitize_parse_error(&err), "failed to parse settings TOML");
+/// ```
+#[must_use]
+pub fn sanitize_parse_error(error: &SettingsError) -> String {
+    match error {
+        SettingsError::Parse(_) => "failed to parse settings TOML".to_owned(),
+        SettingsError::Render(_) => "failed to render settings TOML".to_owned(),
+        SettingsError::UnknownKey(_) => "unknown setting key".to_owned(),
+        SettingsError::Validation(diagnostics) => {
+            let mut out = String::from("settings validation failed");
+            for (index, diagnostic) in diagnostics
+                .iter()
+                .filter(|d| d.severity == DiagnosticSeverity::Error)
+                .enumerate()
+            {
+                out.push_str(if index == 0 { ": " } else { "; " });
+                out.push_str(&diagnostic.key);
+                out.push(' ');
+                out.push_str(&diagnostic.code);
+            }
+            out
+        }
+        SettingsError::UnsafePath
+        | SettingsError::TooLarge
+        | SettingsError::InvalidUtf8
+        | SettingsError::Io(_)
+        | SettingsError::FileParse { .. } => error.to_string(),
+    }
 }
 
 fn match_file_uri_prefix(rest: &str) -> Option<usize> {

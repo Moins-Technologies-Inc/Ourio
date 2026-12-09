@@ -1,11 +1,12 @@
 //! `Sugarloaf` overlay painter for Ourio `RenderFrame` draw lists, workspace
 //! switcher sidebar, fuzzy workspace overview, and scoped history search palette.
 
-use ourio_host::{DrawTextRun, SidebarMode, SugarloafDrawList};
+use ourio_host::{DrawTextRun, SidebarDock, SidebarMode, SugarloafDrawList};
 use rio_backend::sugarloaf::text::DrawOpts;
 use rio_backend::sugarloaf::Sugarloaf;
 
 use crate::layout::ContextDimension;
+use crate::ourio::settings_notice::fit_notice;
 use crate::ourio::OurioFrontendHost;
 
 const SIDEBAR_BG: [f32; 4] = [0.09, 0.10, 0.13, 0.94];
@@ -16,6 +17,7 @@ const OVERLAY_TEXT: [u8; 4] = [235, 238, 244, 255];
 const OVERLAY_MUTED_TEXT: [u8; 4] = [164, 174, 190, 255];
 const OVERLAY_DEPTH: f32 = 0.08;
 const OVERLAY_ORDER: u8 = 18;
+const SIDEBAR_COMPACT_WIDTH: f32 = 52.0;
 const DEFAULT_CELL_W: f32 = 8.0;
 const DEFAULT_CELL_H: f32 = 16.0;
 const DEFAULT_FONT_SIZE: f32 = 13.0;
@@ -143,6 +145,54 @@ fn history_palette_rect(logical_w: f32, logical_h: f32) -> (f32, f32, f32, f32) 
     (x, y, panel_w, panel_h)
 }
 
+/// Rectangle `(x, y, width, height)` of the open workspace sidebar, or `None`
+/// while it is hidden. `width_px` is `ui.sidebar_width_px`; `dock` is
+/// `ui.sidebar_position`.
+pub fn sidebar_rect(
+    mode: SidebarMode,
+    dock: SidebarDock,
+    width_px: u16,
+    logical_w: f32,
+    logical_h: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    let width = match mode {
+        SidebarMode::Hidden => return None,
+        SidebarMode::Compact => SIDEBAR_COMPACT_WIDTH,
+        SidebarMode::Expanded => f32::from(width_px),
+    };
+    let x = match dock {
+        SidebarDock::Left => 0.0,
+        SidebarDock::Right => (logical_w - width).max(0.0),
+    };
+    Some((x, 0.0, width, logical_h))
+}
+
+/// Assumed advance of one banner character at the banner's 12 px font.
+const NOTICE_CHAR_W: f32 = 7.5;
+/// Horizontal padding inside the banner, both sides together.
+const NOTICE_PAD_W: f32 = 20.0;
+
+/// Number of banner characters that fit a window `logical_w` wide.
+pub fn settings_notice_capacity(logical_w: f32) -> usize {
+    let usable = (logical_w - 16.0 - NOTICE_PAD_W).max(0.0);
+    (usable / NOTICE_CHAR_W).floor() as usize
+}
+
+/// Rectangle of the one-line settings notice banner (bottom edge), sized for
+/// `text_chars` characters and never wider than the window.
+pub fn settings_notice_rect(
+    text_chars: usize,
+    logical_w: f32,
+    logical_h: f32,
+) -> (f32, f32, f32, f32) {
+    let wanted = text_chars as f32 * NOTICE_CHAR_W + NOTICE_PAD_W;
+    let width = wanted.min((logical_w - 16.0).max(0.0));
+    let height = 28.0_f32.min(logical_h);
+    let x = ((logical_w - width) * 0.5).max(0.0);
+    let y = (logical_h - height - 8.0).max(0.0);
+    (x, y, width, height)
+}
+
 fn active_modal_rects(
     host: &OurioFrontendHost,
     logical_w: f32,
@@ -152,10 +202,14 @@ fn active_modal_rects(
     let Some(ws) = host.runtime().workspace() else {
         return rects;
     };
-    match ws.sidebar_mode() {
-        SidebarMode::Hidden => {}
-        SidebarMode::Compact => rects.push((0.0, 0.0, 52.0, logical_h)),
-        SidebarMode::Expanded => rects.push((0.0, 0.0, 220.0, logical_h)),
+    if let Some(rect) = sidebar_rect(
+        ws.sidebar_mode(),
+        ws.sidebar_dock(),
+        ws.sidebar_width_px(),
+        logical_w,
+        logical_h,
+    ) {
+        rects.push(rect);
     }
     if ws.is_overview_open() {
         let layout = overview_panel_layout(logical_w, logical_h);
@@ -169,6 +223,14 @@ fn active_modal_rects(
     if ws.is_history_palette_open() {
         let (x, y, w, h) = history_palette_rect(logical_w, logical_h);
         rects.push((x - 1.0, y - 1.0, w + 2.0, h + 2.0));
+    }
+    if let Some(notice) = host.settings_notice() {
+        let shown = fit_notice(notice, settings_notice_capacity(logical_w));
+        rects.push(settings_notice_rect(
+            shown.chars().count(),
+            logical_w,
+            logical_h,
+        ));
     }
     rects
 }
@@ -206,9 +268,42 @@ pub fn paint_ourio_overlay(
         paint_renderframe_draw_list(sugarloaf, &draw_list, cell_w, cell_h, &modal_rects);
     }
 
-    paint_workspace_sidebar(sugarloaf, host, logical_h);
+    paint_workspace_sidebar(sugarloaf, host, logical_w, logical_h);
     paint_workspace_overview(sugarloaf, host, logical_w, logical_h);
     paint_history_palette(sugarloaf, host, logical_w, logical_h);
+    paint_settings_notice(sugarloaf, host, logical_w, logical_h);
+}
+
+fn paint_settings_notice(
+    sugarloaf: &mut Sugarloaf,
+    host: &OurioFrontendHost,
+    logical_w: f32,
+    logical_h: f32,
+) {
+    let Some(notice) = host.settings_notice() else {
+        return;
+    };
+    // A window too narrow for the line keeps its start and the elevated count.
+    let shown = fit_notice(notice, settings_notice_capacity(logical_w));
+    let (x, y, width, height) =
+        settings_notice_rect(shown.chars().count(), logical_w, logical_h);
+    sugarloaf.rounded_rect(
+        None,
+        x,
+        y,
+        width,
+        height,
+        PALETTE_BG,
+        OVERLAY_DEPTH,
+        4.0,
+        OVERLAY_ORDER,
+    );
+    let opts = DrawOpts {
+        font_size: 12.0,
+        color: OVERLAY_TEXT,
+        ..DrawOpts::default()
+    };
+    sugarloaf.text_mut().draw(x + 10.0, y + 7.0, &shown, &opts);
 }
 
 fn paint_renderframe_draw_list(
@@ -312,20 +407,25 @@ fn paint_renderframe_draw_list(
 fn paint_workspace_sidebar(
     sugarloaf: &mut Sugarloaf,
     host: &OurioFrontendHost,
+    logical_w: f32,
     logical_h: f32,
 ) {
     let Some(ws) = host.runtime().workspace() else {
         return;
     };
-    let width = match ws.sidebar_mode() {
-        SidebarMode::Hidden => return,
-        SidebarMode::Compact => 52.0,
-        SidebarMode::Expanded => 220.0,
+    let Some((x, _, width, _)) = sidebar_rect(
+        ws.sidebar_mode(),
+        ws.sidebar_dock(),
+        ws.sidebar_width_px(),
+        logical_w,
+        logical_h,
+    ) else {
+        return;
     };
 
     sugarloaf.rect(
         None,
-        0.0,
+        x,
         0.0,
         width,
         logical_h,
@@ -344,7 +444,9 @@ fn paint_workspace_sidebar(
     } else {
         "Workspaces"
     };
-    sugarloaf.text_mut().draw(10.0, 12.0, header, &title_opts);
+    sugarloaf
+        .text_mut()
+        .draw(x + 10.0, 12.0, header, &title_opts);
 
     let item_opts = DrawOpts {
         font_size: 13.0,
@@ -359,7 +461,7 @@ fn paint_workspace_sidebar(
         if entry.is_active {
             sugarloaf.rounded_rect(
                 None,
-                6.0,
+                x + 6.0,
                 y - 3.0,
                 (width - 12.0).max(8.0),
                 24.0,
@@ -369,7 +471,9 @@ fn paint_workspace_sidebar(
                 OVERLAY_ORDER,
             );
         }
-        sugarloaf.text_mut().draw(12.0, y, &entry.label, &item_opts);
+        sugarloaf
+            .text_mut()
+            .draw(x + 12.0, y, &entry.label, &item_opts);
     }
 }
 
@@ -515,71 +619,5 @@ fn paint_history_palette(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn draw_opts_for_run_preserves_bold_and_italic_flags() {
-        let run = DrawTextRun {
-            x: 10.0,
-            y: 20.0,
-            text: "styled".to_owned(),
-            color: [200, 210, 220, 255],
-            font_size: 15.0,
-            bold: true,
-            italic: true,
-        };
-        let opts = draw_opts_for_run(&run);
-        assert_eq!(opts.font_size, 15.0);
-        assert_eq!(opts.color, [200, 210, 220, 255]);
-        assert!(opts.bold);
-        assert!(opts.italic);
-    }
-
-    #[test]
-    fn logical_cell_metrics_derives_scaled_dimensions_from_context() {
-        let mut dim = ContextDimension::default();
-        dim.cell.cell_width = 18;
-        dim.cell.cell_height = 36;
-        dim.font_size = 14.5;
-
-        let (cw, ch, fs) = logical_cell_metrics(&dim, 2.0);
-        assert_eq!(cw, 9.0);
-        assert_eq!(ch, 18.0);
-        assert_eq!(fs, 14.5);
-    }
-
-    #[test]
-    fn overview_panel_layout_computes_centered_bounds_and_visible_rows() {
-        let layout = overview_panel_layout(1000.0, 600.0);
-        assert_eq!(layout.width, 620.0);
-        assert_eq!(layout.height, 330.0);
-        assert_eq!(layout.x, 190.0);
-        assert!(layout.max_visible_rows >= 8);
-    }
-
-    #[test]
-    fn overview_selection_highlight_prefers_selected_index_over_active_flag() {
-        assert!(!is_overview_row_selected(0, Some(1), true));
-        assert!(is_overview_row_selected(1, Some(1), false));
-        assert!(is_overview_row_selected(0, None, true));
-        assert!(!is_overview_row_selected(1, None, false));
-    }
-
-    #[test]
-    fn modal_occlusion_clips_intersecting_text_runs_and_preserves_disjoint_runs() {
-        let modals = [(200.0, 100.0, 400.0, 250.0)];
-        // Inside modal
-        assert!(is_run_occluded_by_modals(220.0, 120.0, 40.0, 16.0, &modals));
-        // Partially overlapping left edge of modal
-        assert!(is_run_occluded_by_modals(180.0, 120.0, 40.0, 16.0, &modals));
-        // Touching edge only (strictly to the left) -> not occluded
-        assert!(!is_run_occluded_by_modals(
-            160.0, 120.0, 40.0, 16.0, &modals
-        ));
-        // Completely above modal
-        assert!(!is_run_occluded_by_modals(250.0, 40.0, 80.0, 16.0, &modals));
-        // Empty modal list -> never occluded
-        assert!(!is_run_occluded_by_modals(220.0, 120.0, 40.0, 16.0, &[]));
-    }
-}
+#[path = "render_tests.rs"]
+mod tests;

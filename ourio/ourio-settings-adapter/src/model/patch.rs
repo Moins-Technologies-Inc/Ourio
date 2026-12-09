@@ -13,6 +13,7 @@ use super::types::{
 #[serde(default, deny_unknown_fields)]
 pub struct OurioSettingsPatch {
     /// Partial `terminal` namespace overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub terminal: Option<TerminalNamespacePatch>,
 }
 
@@ -21,6 +22,7 @@ pub struct OurioSettingsPatch {
 #[serde(default, deny_unknown_fields)]
 pub struct TerminalNamespacePatch {
     /// Partial `terminal.ourio.*` overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub ourio: Option<OurioNamespacePatch>,
 }
 
@@ -29,20 +31,28 @@ pub struct TerminalNamespacePatch {
 #[serde(default, deny_unknown_fields)]
 pub struct OurioNamespacePatch {
     /// Partial stack settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub stack: Option<StackSettingsPatch>,
     /// Partial UI settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub ui: Option<UiSettingsPatch>,
     /// Partial Zellij settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub zellij: Option<ZellijSettingsPatch>,
     /// Partial Atuin settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub atuin: Option<AtuinSettingsPatch>,
     /// Partial automation settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub automation: Option<AutomationSettingsPatch>,
     /// Partial OuroWarden settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub ourowarden: Option<OuroWardenSettingsPatch>,
     /// Partial recording settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub recording: Option<RecordingSettingsPatch>,
     /// Partial links settings overlay.
+    #[serde(deserialize_with = "super::table_only")]
     pub links: Option<LinksSettingsPatch>,
 }
 

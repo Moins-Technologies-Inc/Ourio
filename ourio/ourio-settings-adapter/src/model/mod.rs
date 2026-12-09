@@ -24,6 +24,34 @@ pub use self::types::{
     WidgetsPolicy, ZellijMode, ZellijRenderMode, ZellijSettings,
 };
 
+/// Deserializes an optional settings table, refusing every other shape.
+///
+/// Serde-derived structs also deserialize from a sequence (positional
+/// fields). In a settings file that would let `terminal = [ ... ]` or
+/// `ui = ["right", 500]` set keys without naming them, so the namespaces and
+/// sections accept a TOML table only.
+pub(crate) fn table_only<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct TableOnly<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for TableOnly<T> {
+        type Value = Option<T>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a table")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+            T::deserialize(de::value::MapAccessDeserializer::new(map)).map(Some)
+        }
+    }
+
+    deserializer.deserialize_any(TableOnly(PhantomData))
+}
+
 /// Explicit three-state overlay value for nullable settings in partial patches.
 ///
 /// Distinguishes leaving a field unchanged ([`PatchField::Unchanged`]),

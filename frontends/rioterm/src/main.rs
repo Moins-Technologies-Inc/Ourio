@@ -196,8 +196,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     _startup_phase.next("ourio_host_init");
     #[cfg(target_os = "linux")]
-    let ourio_host =
-        ourio::OurioFrontendHost::new(apply_ourio_stack(&mut overrides, &mut config));
+    let ourio_host = ourio::OurioFrontendHost::from_startup(apply_ourio_stack(
+        &mut overrides,
+        &mut config,
+    ));
 
     #[cfg(target_os = "linux")]
     _startup_phase.next("env_setup");
@@ -301,24 +303,32 @@ fn stack_override_from_plan(plan: ourio_stack::LaunchPlan) -> cli::StackOverride
 fn apply_ourio_stack(
     overrides: &mut cli::Overrides,
     config: &mut rio_backend::config::Config,
-) -> ourio_stack::EffectiveStackMode {
+) -> ourio::startup::OurioStartup {
     let env = ourio_stack::LaunchEnv::from_process();
     let ourio_dir = ourio_stack::resolve_ourio_config_dir(
         env.xdg_config_home.as_deref(),
         env.home.as_deref(),
     );
-    let stack_config =
-        ourio_stack::load_stack_config_or_default(&ourio_dir.join("stack.toml"));
+    // OUR-037: `-e`/`config.shell` > `--plain` > settings.toml > stack.toml >
+    // defaults; a symlinked settings path fails closed to the plain fallback.
+    // `--plain` reads no file; an explicit shell reads only stack.toml.
     let probe = ourio_stack::PathBinaryProbe::from_process();
-    let plan =
-        ourio_stack::resolve_launch_plan(overrides.plain(), &stack_config, &env, &probe);
-
     let has_explicit_shell = overrides.has_shell() || config.shell.program.is_some();
-    if plan.mode.uses_zellij() && has_explicit_shell {
-        return ourio_stack::EffectiveStackMode::Plain;
+    let decision = ourio::startup::decide_startup(
+        overrides.plain(),
+        has_explicit_shell,
+        &env,
+        &probe,
+        &ourio_dir,
+    );
+    if decision.explicit_shell_plain {
+        return ourio::startup::OurioStartup::plain(
+            ourio_stack::EffectiveStackMode::Plain,
+        );
     }
 
-    let plan = materialize_or_fallback(plan, &env, ourio_stack::materialize_defaults);
+    let plan =
+        materialize_or_fallback(decision.plan, &env, ourio_stack::materialize_defaults);
     let effective_mode = plan.mode;
 
     for key in &plan.env_remove {
@@ -327,7 +337,13 @@ fn apply_ourio_stack(
 
     overrides.set_stack(stack_override_from_plan(plan));
     overrides.apply_stack(config);
-    effective_mode
+    ourio::startup::OurioStartup {
+        mode: effective_mode,
+        settings: decision.settings,
+        rejection: decision.rejection,
+        store: decision.store,
+        file_present: decision.file_present,
+    }
 }
 
 #[cfg(test)]

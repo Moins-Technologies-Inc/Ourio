@@ -24,10 +24,12 @@
 pub mod error;
 pub mod explain;
 mod extract;
+mod fs_guard;
 pub mod model;
 pub mod preview;
 mod redact;
 pub mod schema;
+pub mod store;
 pub mod validate;
 
 pub use crate::error::{DiagnosticSeverity, SettingsError, ValidationDiagnostic};
@@ -45,11 +47,19 @@ pub use crate::model::{
     UiSettingsPatch, WidgetsPolicy, ZellijMode, ZellijRenderMode, ZellijSettings,
     ZellijSettingsPatch, parse_patch_toml, parse_settings_toml,
 };
-pub use crate::preview::{PreviewResult, SettingChange, preview, preview_toml};
+pub use crate::preview::{
+    PreviewResult, SettingChange, diff_settings, elevated_keys_off_default, preview,
+    preview_toml,
+};
+pub use crate::redact::{redact_personal_paths, sanitize_parse_error};
 pub use crate::schema::{
-    BREADCRUMB_ATUIN, BREADCRUMB_AUTOMATION, BREADCRUMB_LINKS, BREADCRUMB_OUROWARDEN,
-    BREADCRUMB_RECORDING, BREADCRUMB_STACK, BREADCRUMB_UI, BREADCRUMB_ZELLIJ, Constraint,
-    SecurityImpact, SettingDescriptor, SettingValue, SettingsSchema, ValueType,
-    descriptor_for, schema,
+    ApplyScope, BREADCRUMB_ATUIN, BREADCRUMB_AUTOMATION, BREADCRUMB_LINKS,
+    BREADCRUMB_OUROWARDEN, BREADCRUMB_RECORDING, BREADCRUMB_STACK, BREADCRUMB_UI,
+    BREADCRUMB_ZELLIJ, Constraint, SecurityImpact, SettingDescriptor, SettingValue,
+    SettingsSchema, ValueType, descriptor_for, schema,
+};
+pub use crate::store::{
+    MAX_SETTINGS_FILE_BYTES, ReloadOutcome, SETTINGS_FILE_NAME, STACK_FALLBACK_FILE_NAME,
+    SettingsStore,
 };
 pub use crate::validate::{validate, validate_toml};

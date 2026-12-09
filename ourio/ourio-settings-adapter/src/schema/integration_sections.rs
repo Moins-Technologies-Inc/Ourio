@@ -1,9 +1,9 @@
 //! Schema descriptors for Atuin, Automation, OuroWarden, Recording, and Links sections.
 
 use super::{
-    BREADCRUMB_ATUIN, BREADCRUMB_AUTOMATION, BREADCRUMB_LINKS, BREADCRUMB_OUROWARDEN,
-    BREADCRUMB_RECORDING, Constraint, DescSpec, SecurityImpact, SettingValue, ValueType,
-    enum_vec,
+    ApplyScope, BREADCRUMB_ATUIN, BREADCRUMB_AUTOMATION, BREADCRUMB_LINKS,
+    BREADCRUMB_OUROWARDEN, BREADCRUMB_RECORDING, Constraint, DescSpec, SecurityImpact,
+    SettingValue, ValueType, enum_vec,
 };
 
 pub(super) fn descriptors() -> Vec<DescSpec> {
@@ -26,7 +26,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable Atuin shell history integration.",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -37,7 +37,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enforce OD-5 local-only history policy preventing remote sync.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Elevated,
         },
         DescSpec {
@@ -48,7 +48,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable Atuin automatic remote synchronization (blocked when local_only_lock is true).",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Elevated,
         },
         DescSpec {
@@ -59,7 +59,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Allow Atuin to check upstream servers for updates.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -70,7 +70,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Filter likely secrets from recorded shell history.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Elevated,
         },
         DescSpec {
@@ -81,7 +81,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Disable Atuin interception of the shell up-arrow key.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -92,7 +92,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::OneOf(history_scopes),
             description: "Default Atuin history lookup scope (workspace, combined, global, or session).",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -103,7 +103,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Correlate Atuin command history with Ourio workspace sidecar metadata.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -114,7 +114,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable Atuin command output capture (opt-in).",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -125,7 +125,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable Atuin command thread grouping (opt-in).",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -136,7 +136,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Optional remote Atuin sync server address (ignored while local_only_lock is true).",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -147,7 +147,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::OneOf(query_backends),
             description: "Backend used to query Atuin command history (sqlite, cli, or daemon).",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::None,
         },
         DescSpec {
@@ -158,7 +158,7 @@ fn atuin_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Optional Atuin sync credential token (always redacted in exports).",
             sensitive: true,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Elevated,
         },
     ]
@@ -174,7 +174,7 @@ fn automation_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable Ourio automation IPC endpoint (OD-8 fail-closed default: false).",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Elevated,
         },
         DescSpec {
@@ -185,7 +185,7 @@ fn automation_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Allow mutating control commands over automation IPC (requires enabled = true).",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Elevated,
         },
         DescSpec {
@@ -199,7 +199,7 @@ fn automation_descriptors() -> Vec<DescSpec> {
             },
             description: "Maximum allowed automation IPC frame size in bytes.",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -213,7 +213,7 @@ fn automation_descriptors() -> Vec<DescSpec> {
             },
             description: "Automation IPC I/O timeout in milliseconds.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -224,7 +224,7 @@ fn automation_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::IntRange { min: 1, max: 256 },
             description: "Maximum concurrent automation IPC client connections.",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Low,
         },
     ]
@@ -240,7 +240,7 @@ fn ourowarden_and_recording_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable OuroWarden security IPC bridge (fail-closed default: false).",
             sensitive: false,
-            requires_restart: true,
+            apply_scope: ApplyScope::NextSession,
             security_impact: SecurityImpact::Elevated,
         },
         DescSpec {
@@ -251,7 +251,7 @@ fn ourowarden_and_recording_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable terminal session recording (fail-closed default: false).",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
     ]
@@ -267,7 +267,7 @@ fn links_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable handling of the ourio:// URI scheme.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -278,7 +278,7 @@ fn links_descriptors() -> Vec<DescSpec> {
             constraint: Constraint::None,
             description: "Enable legacy compatibility handling for the rio:// URI scheme.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
         DescSpec {
@@ -292,7 +292,7 @@ fn links_descriptors() -> Vec<DescSpec> {
             },
             description: "Maximum accepted URI length in bytes for link handlers.",
             sensitive: false,
-            requires_restart: false,
+            apply_scope: ApplyScope::Live,
             security_impact: SecurityImpact::Low,
         },
     ]

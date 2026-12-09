@@ -27,6 +27,8 @@ pub enum Topic {
     RenderRoute,
     ScheduledRenderRoute,
     UpdateConfig,
+    #[cfg(target_os = "linux")]
+    UpdateOurioSettings,
     CursorBlinking,
     SelectionScrolling,
     ProgressTimeout,

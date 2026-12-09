@@ -14,6 +14,7 @@ Tracking issues:
 | [PLAN.md](PLAN.md) | End-to-end architecture following the nine `PROCESS.md` steps: Phase 1/Phase 2 Zellij integration, Atuin Option C hybrid + sidecar DB, Hermes recovery, trust boundaries, failure/rollback, logging, and performance budgets. |
 | [ROADMAP.md](ROADMAP.md) | Ordered dependency-aware milestones (`M0`–`M9`) with checkable exit criteria and no fabricated calendar dates. |
 | [DECISIONS.md](DECISIONS.md) | Confirmed owner decisions (2026-11-29) and open owner decision briefs (`OD-1`–`OD-9`) with options, pros/cons, consequences, and marked recommendations. |
+| [../wiki/live-settings.md](../wiki/live-settings.md) | Live settings (`OUR-037`): the `settings.toml` file, start-up precedence, what applies live, and how unsafe or invalid files are handled. |
 | [RESEARCH.md](RESEARCH.md) | Concise cited summary of verified upstream research (Zellij `v0.45`/`v0.46`, Rio `0.6.0`, Atuin `v18.25.1`, Hermes Agent resume). |
 
 ## Repository Status Files

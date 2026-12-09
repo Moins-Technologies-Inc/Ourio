@@ -23,6 +23,7 @@
 pub mod draw_list;
 pub mod renderframe_bridge;
 pub mod services_host;
+mod settings_apply;
 pub mod transport;
 pub mod workspace_host;
 
@@ -37,12 +38,14 @@ pub use ourio_renderframe_input::{
 pub use ourio_renderframe_parity::{
     NormalizedSelection, SearchMatch, SearchOptions, SelectionMode,
 };
+/// The settings adapter, re-exported for the frontend (store, model, redaction).
+pub use ourio_settings_adapter;
 pub use ourio_switcher::{OverviewKey, SidebarMode};
 pub use ourio_viewport_policy::WindowVisibility;
 pub use renderframe_bridge::{RenderFrameHostBridge, RoutedKeyInput, RoutedMouseInput};
 pub use services_host::{HostRuntimeMode, NoopSniTransport, OurioHostRuntime};
 pub use transport::RenderFrameTransportHandle;
-pub use workspace_host::WorkspaceHostController;
+pub use workspace_host::{SidebarDock, WorkspaceHostController};
 
 /// Ourio release version, taken from this crate's manifest.
 ///

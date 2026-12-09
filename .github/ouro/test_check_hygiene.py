@@ -567,6 +567,8 @@ class OwnedLineCapTests(unittest.TestCase):
             "scripts/big.sh",
             ".github/ouro/big.py",
             "ourio/big.rs",
+            "frontends/rioterm/src/ourio/big.rs",
+            "docs/wiki/big.md",
             "AGENTS.md",
         ):
             with self.subTest(rel=rel), tempfile.TemporaryDirectory() as tmp:
@@ -576,6 +578,16 @@ class OwnedLineCapTests(unittest.TestCase):
                 violations = check_hygiene.check_owned_line_cap(root)
                 self.assertTrue(violations, f"expected line-cap violation for {rel}")
                 self.assertTrue(any("801" in v for v in violations))
+
+    def test_rioterm_ourio_dir_is_owned_but_upstream_rioterm_files_are_not(self):
+        self.assertIn("frontends/rioterm/src/ourio", check_hygiene.OWNED_DIRS)
+        self.assertIn("docs/wiki", check_hygiene.OWNED_DIRS)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_clean_repo(root)
+            _write(root / "frontends/rioterm/src/application.rs", "// up\n" * 2900)
+            _write(root / "frontends/rioterm/src/ourio/ok.rs", "// ours\n" * 800)
+            self.assertEqual(check_hygiene.check_owned_line_cap(root), [])
 
     def test_flags_pyc_binary_and_oserror_in_owned_dirs(self):
         with tempfile.TemporaryDirectory() as tmp:

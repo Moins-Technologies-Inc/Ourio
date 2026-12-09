@@ -90,6 +90,15 @@ fn validate_stack(
     cfg: &crate::model::OurioNamespace,
     diagnostics: &mut Vec<ValidationDiagnostic>,
 ) {
+    if !cfg.stack.plain_escape_hatch {
+        // E616: the key is kept for compatibility and changes nothing.
+        diagnostics.push(ValidationDiagnostic::warning(
+            "stack_plain_escape_hatch_ignored",
+            "terminal.ourio.stack.plain_escape_hatch",
+            "plain_escape_hatch = false has no effect: --plain recovery cannot be disabled and is always honoured",
+        ));
+    }
+
     if let Some(shell) = cfg.stack.shell.as_deref() {
         if shell.trim().is_empty() {
             diagnostics.push(ValidationDiagnostic::error(
