@@ -55,7 +55,7 @@ pub const STACK_FALLBACK_FILE_NAME: &str = "stack.toml";
 /// ```
 pub const MAX_SETTINGS_FILE_BYTES: u64 = 256 * 1024;
 
-const FORBIDDEN_FILE_SETTING: &str = "terminal.ourio.atuin.sync_token";
+pub(crate) const FORBIDDEN_FILE_SETTING: &str = "terminal.ourio.atuin.sync_token";
 const SYNC_TOKEN_FIELD: &str = "sync_token";
 
 /// Result of a successful [`SettingsStore::load`] or [`SettingsStore::reload`].
@@ -278,7 +278,9 @@ impl SettingsStore {
     }
 
     /// The `stack.toml` layer and whether that file is writable by others.
-    fn read_stack_fallback(&self) -> Result<(Option<ConfigLayer>, bool), SettingsError> {
+    pub(crate) fn read_stack_fallback(
+        &self,
+    ) -> Result<(Option<ConfigLayer>, bool), SettingsError> {
         let (content, writable) = match read_guarded(
             &self.config_dir,
             STACK_FALLBACK_FILE_NAME,
@@ -536,7 +538,7 @@ fn stack_mode_patch(mode: StackMode) -> OurioSettingsPatch {
     }
 }
 
-fn patch_sets_stack_mode(patch: &OurioSettingsPatch) -> bool {
+pub(crate) fn patch_sets_stack_mode(patch: &OurioSettingsPatch) -> bool {
     patch
         .terminal
         .as_ref()
@@ -548,7 +550,9 @@ fn patch_sets_stack_mode(patch: &OurioSettingsPatch) -> bool {
 /// Parses `settings.toml` content (one parse for a valid file). Errors carry
 /// a position only, never the parser message or the source line, because both
 /// can echo a credential.
-fn parse_settings_file(content: &str) -> Result<OurioSettingsPatch, SettingsError> {
+pub(crate) fn parse_settings_file(
+    content: &str,
+) -> Result<OurioSettingsPatch, SettingsError> {
     match toml::from_str::<OurioSettingsPatch>(content) {
         Ok(patch) if patch_touches_sync_token(&patch) => Err(sync_token_forbidden()),
         Ok(patch) => Ok(patch),

@@ -1,15 +1,15 @@
 # Live settings (`OUR-037`)
 
-Status: Slice A (watched file, live reload, start-up precedence) is implemented and in review. Slice B (the `ourio settings` command) and Slice C (the in-terminal panel) are not built yet; nothing in Ourio writes the settings file today.
+Status: Slice A (watched file, live reload, start-up precedence) and Slice B (the `ourio settings` CLI and safe `rustix` write path) are implemented. Slice C (the in-terminal panel) is not built yet.
 
-Decisions: `E598`–`E603`, `E615`, `E616` (summarised in [../ourio/DECISIONS.md](../ourio/DECISIONS.md), section 3).
+Decisions: `E598`–`E603`, `E615`, `E616`, `E637`–`E645`, `OD-B1`–`OD-B3` (summarised in [../ourio/DECISIONS.md](../ourio/DECISIONS.md), section 3).
 
 ## The file
 
 - Location: `$XDG_CONFIG_HOME/ourio/settings.toml` (or `$HOME/.config/ourio/settings.toml`).
 - Format: strict TOML under `[terminal.ourio.<section>]`. Every key is optional; an unknown key or a value of the wrong type rejects the whole file. `terminal`, `terminal.ourio` and every section must be a table: an array in their place (`terminal = [...]`, `ui = ["right", 500]`, `[[terminal.ourio.ui]]`) is a parse error, so a key can only be set by naming it.
 - Size limit: 256 KiB. A larger file is rejected without being parsed.
-- Ourio only reads this file. It never creates, rewrites or deletes it, and it never touches Rio, Zellij, Atuin or shell configuration.
+- Ourio never touches Rio, Zellij, Atuin or shell configuration. Reading `settings.toml` is lock-free; writing through `ourio settings set|unset` uses a comment-preserving atomic write under a writer-only advisory lock.
 
 Example:
 
@@ -21,6 +21,36 @@ overview_grid = true
 ```
 
 The default expanded sidebar width is 220 px, the width Ourio used before this file existed, so nothing changes for a user who does not set it.
+
+## The `ourio settings` CLI (Linux)
+
+`ourio settings` runs and exits before Rio config loading, logger initialization, winit, GPU, or PTY creation, so it works in headless shells and scripts with no display server.
+
+| Subcommand | Purpose |
+|---|---|
+| `ourio settings get <key> [--json]` | Print the resolved effective value (redacting sensitive values and personal home paths). |
+| `ourio settings set <key> <value> [--confirm-elevated] [--dry-run] [--json]` | Update `<key>` in `settings.toml` while preserving comments, blank lines, and ordering. |
+| `ourio settings unset <key> [--confirm-elevated] [--dry-run] [--json]` | Remove `<key>` from `settings.toml` so lower layers or built-in defaults apply. |
+| `ourio settings explain <key> [--json]` | Show winning layer, default, effective value, override chain, scope, and security impact. |
+| `ourio settings validate [--file <path>] [--json]` | Validate `$XDG_CONFIG_HOME/ourio/settings.toml` or an explicit `--file` (opened with `O_NOFOLLOW` and the 256 KiB cap). |
+| `ourio settings list [--section <name>] [--json]` | List all 52 keys (or one of `stack`, `ui`, `zellij`, `atuin`, `automation`, `ourowarden`, `recording`, `links`) with effective values and metadata. |
+
+### Value syntax (`OD-B1`)
+
+- Booleans: `true` or `false`.
+- Integers: decimal integer within the schema range (for example `120..=640` for `ui.sidebar_width_px`).
+- Enums: one of the schema variants (for example `left`, `right`, `hidden`).
+- `OptionalString` (`stack.shell`, `atuin.sync_address`): `set` requires a non-empty string; `unset` is the sole way to clear to `None` (no `"none"` sentinel).
+- `StringList` (`ui.enabled_widgets`): comma-separated tokens (`"clock,git"`); `""` sets `[]`.
+
+### Elevation gate, credential refusal, and exit codes
+
+- **Exit `0`:** success.
+- **Exit `1`:** I/O, lock, symlink (`UnsafePath`), foreign owner or writable directory (`OwnerOrMode`), size limit (`TooLarge`), or invalid UTF-8 error.
+- **Exit `2`:** CLI usage error (including combining `--plain` with `settings`), unknown key/section, invalid value, parse or validation error, forbidden credential key, or missing `--confirm-elevated`.
+- **`--confirm-elevated` (`OD-S5 A`):** Required on both `set` and `unset` whenever a change moves any of the 12 `Elevated` keys off its safe default or introduces a new `SecurityNotice` (including `terminal.ourio.atuin.update_check = true`). Resetting back to a safe default requires no confirmation. Security notices are printed to stderr.
+- **Credentials (`E615`):** `terminal.ourio.atuin.sync_token` is always refused (`atuin_sync_token_file_forbidden`, exit `2`) leaving `settings.toml` byte-identical. Use Secret Service or Bitwarden.
+- **Rio launch compatibility:** `ourio -e settings`, `ourio -e sh -c settings`, and `ourio --working-dir /tmp` continue to launch Rio normally; `ourio --plain settings` exits with status `2`.
 
 ## Start-up precedence
 
@@ -45,7 +75,6 @@ Highest first:
 | Malformed TOML, unknown key, value out of range (also an integer too large or negative for the setting: it is reported with the setting key and its out-of-range code), invalid UTF-8, or larger than 256 KiB | The file is refused whole: defaults apply, `stack.toml` still decides the mode, the stack starts, a notice names the error code (and, for a validation error, the setting key) | Previous settings stay; the notice names the error code (and the setting key for a validation error) and the rejection ends at the next valid save |
 | File contains `terminal.ourio.atuin.sync_token` (table, dotted key or inline table, any value, including `{ clear = true }`), or a file that fails to parse names a key `sync_token` anywhere (also inside arrays) | Refused whole as above, code `atuin_sync_token_file_forbidden` | Previous settings stay, same code |
 | A valid file has an elevated key off its safe default (for example `zellij.osc52_read = true`, `atuin.secrets_filter = false`) | Applied; notice "Ourio settings: N elevated key(s) off safe defaults (names in the log).", where N is the number of such keys now; the log has one warning with the names of the keys this load moved | Same. The count stays in the line for as long as N is above zero, whatever else is saved or goes wrong, and goes when the keys are back at their defaults; the log warns only for keys a save newly moved |
-| `/proc` is not mounted | The file cannot be opened safely: refused with code `settings_io` (defaults, stack active) | Previous settings stay, code `settings_io` |
 
 Credentials do not belong in `settings.toml`; use Secret Service or Bitwarden.
 
@@ -94,7 +123,6 @@ Notices carry an error code and, for a validation error, the name of the setting
 - The notice line never expires by itself; a key press dismisses it.
 - A config directory that is writable by its group or by everyone is refused, also when neither `settings.toml` nor `stack.toml` exists in it. The previous release silently reset such a directory to mode `0700` at every start; this one does not. The result is the plain shell at every start, with the cause only in the log (code `settings_path_owner_or_mode`; nothing is shown in the window, because the plain shell has no notice line), until the user runs `chmod go-w` on the directory. A directory created under a umask of `002` has mode `0775` and is in this case; the directory Ourio creates itself has mode `0700`.
 - The refusal text does not say which of the two is the cause, a foreign owner or a writable directory; both have the code `settings_path_owner_or_mode`.
-- The user Ourio runs as is taken from the owner of `/proc/self`. For a process the kernel marks as not dumpable (a setuid, setgid or file-capability binary) that owner is root, so the user's own directory is always refused (plain shell at every start).
 - Live apply and the banner were not yet exercised in a running window by an automated test.
 
 ## What applies live
@@ -113,10 +141,13 @@ Saving `settings.toml` or `stack.toml` (in place or by an atomic rename), or cha
 
 ## Trust boundary
 
-`settings.toml` and `stack.toml` are untrusted input. The directory is opened with `O_NOFOLLOW | O_DIRECTORY`, the file is opened through that directory handle with `O_NOFOLLOW | O_NONBLOCK`, and every check (regular file, size) is made on the open handle, so replacing the directory or the file with a symlink between two steps cannot redirect the read. A trailing `/` or `/.` on the directory path is removed before the open, so it cannot make the kernel follow a symlinked directory. The read never asks for more than the size limit plus one byte, even if the file grows after the size check. The file is opened through `/proc/self/fd/<directory handle>`; without `/proc` the read fails (`settings_io`) rather than falling back to opening by path. Readers take no lock. Values are never executed or passed to a shell. The directory and each file must be owned by the user Ourio runs as, and the directory must not be writable by its group or by everyone; both are checked on the open handles (never by path), and the user is read from the owner of `/proc/self`. Symlinked directories above the Ourio directory (for example a symlinked `~/.config`) are accepted: only the Ourio directory itself and the two files are checked. The read path keeps the `/proc` open in this slice; the write path of the next slice moves to `rustix`.
+`settings.toml` and `stack.toml` are untrusted input. Both reads and writes anchor every file operation to an open directory descriptor via `rustix::fs::openat` (zero `unsafe`, zero `/proc` mount dependency):
+
+- **Reads (`fs_guard.rs`):** The directory is opened with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`, the file is opened through that directory descriptor with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, and every check (regular file, owner against `rustix::process::geteuid()`, directory mode `mode & 0o022 == 0`, size cap) is taken on `fstat` of the open descriptors. A trailing `/` or `/.` on the directory path is removed before the open. The read never asks for more than 256 KiB + 1 byte. Readers take no lock. Symlinked ancestors above `$XDG_CONFIG_HOME/ourio` (for example a symlinked `~/.config`) remain accepted (`E639`).
+- **Writes (`fs_write.rs`, `store_write.rs`):** On first write, `$XDG_CONFIG_HOME/ourio` is auto-created with mode `0700` (`OD-B2`, symlink-guarded on the final component; existing foreign-owned or group/world-writable directories are refused with `settings_path_owner_or_mode`). Writers acquire an exclusive advisory lock (`std::fs::File::lock`) on `.settings.toml.lock` (`0600`, `O_NOFOLLOW`), mutate `settings.toml` in place with `toml_edit::DocumentMut`, write a unique `0600` temp file (`O_CREAT | O_EXCL | O_NOFOLLOW`) guarded by `std::mem::DropGuard` for unlink-on-error, `sync_all()` the temp file, `rustix::fs::renameat` over `settings.toml`, and `fsync` the parent directory.
 
 ## Where the code is
 
-- `ourio/ourio-settings-adapter/src/store.rs`, `fs_guard.rs`: guarded read, layering, reload outcome. Only `SettingsStore` and `parse_patch_toml` (and `preview_toml`, which uses it) refuse positional arrays. `parse_settings_toml` and `validate_toml` parse the full settings model and still accept an array in place of a section table: they must not be given the content of a settings file. The `ourio settings` command (Slice B) reads files through `SettingsStore` and edits through patches.
+- `ourio/ourio-settings-adapter/src/store.rs`, `fs_guard.rs`, `fs_write.rs`, `value_parse.rs`, `store_write.rs`: guarded `rustix` read/write, layering, typed value parsing, comment-preserving atomic writes, and reload outcome.
 - `ourio/ourio-host/src/settings_apply.rs`: live application to the host runtime.
-- `frontends/rioterm/src/ourio/startup.rs`, `watcher.rs`, `settings_live.rs`, `settings_notice.rs`: start-up precedence, directory watch, reload pipeline, and the notice line (built in one function, `NoticeState::text`).
+- `frontends/rioterm/src/ourio/settings_cli.rs`, `startup.rs`, `watcher.rs`, `settings_live.rs`, `settings_notice.rs`: headless `ourio settings` CLI, start-up precedence, directory watch, reload pipeline, and the notice line.

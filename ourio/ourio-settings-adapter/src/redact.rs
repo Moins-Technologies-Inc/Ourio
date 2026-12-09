@@ -103,7 +103,22 @@ pub fn sanitize_parse_error(error: &SettingsError) -> String {
         | SettingsError::TooLarge
         | SettingsError::InvalidUtf8
         | SettingsError::Io(_)
-        | SettingsError::FileParse { .. } => error.to_string(),
+        | SettingsError::FileParse { .. }
+        | SettingsError::CredentialStorageForbidden => error.to_string(),
+        SettingsError::ElevatedConfirmationRequired { keys, .. } => {
+            if keys.is_empty() {
+                error.to_string()
+            } else {
+                format!("{error}: {}", keys.join(", "))
+            }
+        }
+        SettingsError::InvalidValue { key, reason } => {
+            if crate::schema::descriptor_for(key).is_some() {
+                format!("invalid value for {key}: {reason}")
+            } else {
+                "invalid setting value".to_owned()
+            }
+        }
     }
 }
 

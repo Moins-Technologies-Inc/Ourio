@@ -168,6 +168,33 @@ pub enum SettingsError {
         /// One-based column (in characters) of the first rejected token.
         column: usize,
     },
+
+    /// Attempted to store a credential key (`terminal.ourio.atuin.sync_token`) in
+    /// plaintext `settings.toml` (E615, hub `AGENTS.md` §8).
+    #[error(
+        "credentials cannot be stored in settings.toml; use Secret Service / Bitwarden"
+    )]
+    CredentialStorageForbidden,
+
+    /// An edit moves an elevated security key off its safe default or introduces a
+    /// new security notice and requires explicit confirmation (`--confirm-elevated`).
+    #[error("elevated security confirmation required (--confirm-elevated)")]
+    ElevatedConfirmationRequired {
+        /// Canonical names of elevated keys moving off safe defaults.
+        keys: Vec<String>,
+        /// Newly introduced security notice diagnostics.
+        notices: Vec<ValidationDiagnostic>,
+    },
+
+    /// A CLI or panel string value could not be parsed for the target setting's type
+    /// or constraint. The reason never echoes raw user input.
+    #[error("invalid value for {key}: {reason}")]
+    InvalidValue {
+        /// Canonical setting key path.
+        key: String,
+        /// Static value-free explanation of the expected syntax or range.
+        reason: String,
+    },
 }
 
 impl SettingsError {
@@ -199,6 +226,11 @@ impl SettingsError {
             Self::TooLarge => "settings_file_too_large",
             Self::InvalidUtf8 => "settings_invalid_utf8",
             Self::Io(_) => "settings_io",
+            Self::CredentialStorageForbidden => "atuin_sync_token_file_forbidden",
+            Self::ElevatedConfirmationRequired { .. } => {
+                "settings_elevated_confirmation_required"
+            }
+            Self::InvalidValue { .. } => "settings_invalid_value",
         }
     }
 
@@ -219,14 +251,18 @@ impl SettingsError {
     /// ```
     #[must_use]
     pub fn key(&self) -> Option<&str> {
-        let Self::Validation(diagnostics) = self else {
-            return None;
-        };
-        diagnostics
-            .iter()
-            .find(|d| d.severity == DiagnosticSeverity::Error)
-            .map(|d| d.key.as_str())
-            .filter(|key| crate::schema::descriptor_for(key).is_some())
+        match self {
+            Self::Validation(diagnostics) => diagnostics
+                .iter()
+                .find(|d| d.severity == DiagnosticSeverity::Error)
+                .map(|d| d.key.as_str())
+                .filter(|key| crate::schema::descriptor_for(key).is_some()),
+            Self::InvalidValue { key, .. } => {
+                Some(key.as_str()).filter(|k| crate::schema::descriptor_for(k).is_some())
+            }
+            Self::CredentialStorageForbidden => Some("terminal.ourio.atuin.sync_token"),
+            _ => None,
+        }
     }
 
     /// Returns `true` when the settings path was refused: the symlink and
