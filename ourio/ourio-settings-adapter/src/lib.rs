@@ -41,6 +41,7 @@ pub use crate::explain::{
     resolve_layers,
 };
 pub use crate::extract::extract_setting_value;
+pub use crate::fs_guard::{GuardedRead, read_guarded};
 pub use crate::model::{
     AtuinHistoryScope, AtuinQueryBackend, AtuinSettings, AtuinSettingsPatch,
     AutomationSettings, AutomationSettingsPatch, LinksSettings, LinksSettingsPatch,

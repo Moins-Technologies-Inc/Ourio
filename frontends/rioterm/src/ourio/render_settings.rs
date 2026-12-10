@@ -11,24 +11,6 @@ use rio_backend::sugarloaf::Sugarloaf;
 use crate::ourio::render::OverlayPanelLayout;
 use crate::ourio::OurioFrontendHost;
 
-const PANEL_BG: [f32; 4] = [0.09, 0.10, 0.14, 0.97];
-const PANEL_BORDER: [f32; 4] = [0.32, 0.56, 0.95, 0.90];
-const TAB_ACTIVE_BG: [f32; 4] = [0.20, 0.36, 0.62, 0.95];
-const TAB_IDLE_BG: [f32; 4] = [0.14, 0.16, 0.21, 0.90];
-const ROW_SELECTED_BG: [f32; 4] = [0.18, 0.30, 0.50, 0.90];
-const FILTER_BG: [f32; 4] = [0.13, 0.15, 0.20, 0.95];
-const DETAIL_BG: [f32; 4] = [0.12, 0.14, 0.19, 0.96];
-const BANNER_WARN_BG: [f32; 4] = [0.36, 0.24, 0.08, 0.95];
-const BANNER_ERR_BG: [f32; 4] = [0.42, 0.12, 0.14, 0.95];
-const BANNER_OK_BG: [f32; 4] = [0.11, 0.32, 0.20, 0.95];
-const CONFIRM_BG: [f32; 4] = [0.12, 0.10, 0.16, 0.98];
-const CONFIRM_BORDER: [f32; 4] = [0.92, 0.62, 0.20, 0.95];
-
-const TEXT_PRIMARY: [u8; 4] = [238, 241, 247, 255];
-const TEXT_MUTED: [u8; 4] = [164, 174, 190, 255];
-const TEXT_ACCENT: [u8; 4] = [132, 190, 255, 255];
-const TEXT_WARN: [u8; 4] = [255, 206, 118, 255];
-
 const PANEL_DEPTH: f32 = 0.07;
 const PANEL_ORDER: u8 = 22;
 const ROW_HEIGHT: f32 = 26.0;
@@ -197,6 +179,7 @@ pub fn paint_settings_panel(
     let span = tracing::debug_span!("ourio_settings_panel_paint");
     let _entered = span.enter();
 
+    let pal = host.overlay_palette();
     let layout = settings_panel_layout(logical_w, logical_h);
     let x = layout.x;
     let y = layout.y;
@@ -210,7 +193,7 @@ pub fn paint_settings_panel(
         y - 1.0,
         w + 2.0,
         h + 2.0,
-        PANEL_BORDER,
+        pal.panel_border,
         PANEL_DEPTH,
         8.0,
         PANEL_ORDER,
@@ -221,7 +204,7 @@ pub fn paint_settings_panel(
         y,
         w,
         h,
-        PANEL_BG,
+        pal.panel_bg,
         PANEL_DEPTH,
         7.0,
         PANEL_ORDER + 1,
@@ -242,7 +225,7 @@ pub fn paint_settings_panel(
     };
     let title_opts = DrawOpts {
         font_size: 14.0,
-        color: TEXT_PRIMARY,
+        color: pal.text_primary,
         bold: true,
         ..DrawOpts::default()
     };
@@ -254,18 +237,30 @@ pub fn paint_settings_panel(
     let tab_y = y + 36.0;
     let tab_gap = 4.0;
     let tab_w = ((w - 28.0 - tab_gap * 7.0) / 8.0).max(40.0);
-    let tab_opts = DrawOpts {
+    let active_tab_opts = DrawOpts {
         font_size: 11.0,
-        color: TEXT_PRIMARY,
+        color: pal.text_on_accent,
+        bold: true,
+        ..DrawOpts::default()
+    };
+    let idle_tab_opts = DrawOpts {
+        font_size: 11.0,
+        color: pal.text_primary,
         ..DrawOpts::default()
     };
     for (idx, sec) in SECTIONS.iter().enumerate() {
         let tx = x + 14.0 + (idx as f32) * (tab_w + tab_gap);
-        let bg = if idx == panel.active_section_index() && panel.filter_query().is_empty()
-        {
-            TAB_ACTIVE_BG
+        let is_active =
+            idx == panel.active_section_index() && panel.filter_query().is_empty();
+        let bg = if is_active {
+            pal.tab_active_bg
         } else {
-            TAB_IDLE_BG
+            pal.tab_idle_bg
+        };
+        let label_opts = if is_active {
+            &active_tab_opts
+        } else {
+            &idle_tab_opts
         };
         sugarloaf.rounded_rect(
             None,
@@ -280,7 +275,7 @@ pub fn paint_settings_panel(
         );
         sugarloaf
             .text_mut()
-            .draw(tx + 6.0, tab_y + 5.0, sec.label, &tab_opts);
+            .draw(tx + 6.0, tab_y + 5.0, sec.label, label_opts);
     }
 
     // Filter bar
@@ -291,7 +286,7 @@ pub fn paint_settings_panel(
         filter_y,
         (w - 28.0).max(40.0),
         24.0,
-        FILTER_BG,
+        pal.filter_bg,
         PANEL_DEPTH,
         4.0,
         PANEL_ORDER + 2,
@@ -306,9 +301,9 @@ pub fn paint_settings_panel(
     let filter_opts = DrawOpts {
         font_size: 12.0,
         color: if panel.mode() == PanelInputMode::FilterInput {
-            TEXT_ACCENT
+            pal.text_accent
         } else {
-            TEXT_MUTED
+            pal.text_muted
         },
         ..DrawOpts::default()
     };
@@ -328,12 +323,12 @@ pub fn paint_settings_panel(
     let list_y = y + 98.0;
     let row_opts = DrawOpts {
         font_size: 12.0,
-        color: TEXT_PRIMARY,
+        color: pal.text_primary,
         ..DrawOpts::default()
     };
     let badge_opts = DrawOpts {
         font_size: 11.0,
-        color: TEXT_WARN,
+        color: pal.text_warn,
         ..DrawOpts::default()
     };
 
@@ -346,7 +341,7 @@ pub fn paint_settings_panel(
                 ry - 2.0,
                 (w - 24.0).max(20.0),
                 ROW_HEIGHT - 2.0,
-                ROW_SELECTED_BG,
+                pal.row_selected_bg,
                 PANEL_DEPTH,
                 4.0,
                 PANEL_ORDER + 2,
@@ -392,7 +387,7 @@ pub fn paint_settings_panel(
             dy,
             dw,
             dh,
-            DETAIL_BG,
+            pal.detail_bg,
             PANEL_DEPTH,
             5.0,
             PANEL_ORDER + 2,
@@ -400,23 +395,23 @@ pub fn paint_settings_panel(
         let max_chars = ((dw - 16.0) / 6.8).floor().max(24.0) as usize;
         let detail_title_opts = DrawOpts {
             font_size: 11.5,
-            color: TEXT_ACCENT,
+            color: pal.text_accent,
             bold: true,
             ..DrawOpts::default()
         };
         let detail_body_opts = DrawOpts {
             font_size: 11.0,
-            color: TEXT_PRIMARY,
+            color: pal.text_primary,
             ..DrawOpts::default()
         };
         let detail_meta_opts = DrawOpts {
             font_size: 11.0,
-            color: TEXT_MUTED,
+            color: pal.text_muted,
             ..DrawOpts::default()
         };
         let detail_warn_opts = DrawOpts {
             font_size: 11.0,
-            color: TEXT_WARN,
+            color: pal.text_warn,
             ..DrawOpts::default()
         };
 
@@ -487,9 +482,13 @@ pub fn paint_settings_panel(
     let banner_y = y + h - 48.0;
     if let Some((bg, msg)) = panel
         .error_message()
-        .map(|m| (BANNER_ERR_BG, m))
-        .or_else(|| panel.external_change_banner().map(|m| (BANNER_WARN_BG, m)))
-        .or_else(|| panel.status_message().map(|m| (BANNER_OK_BG, m)))
+        .map(|m| (pal.banner_err_bg, m))
+        .or_else(|| {
+            panel
+                .external_change_banner()
+                .map(|m| (pal.banner_warn_bg, m))
+        })
+        .or_else(|| panel.status_message().map(|m| (pal.banner_ok_bg, m)))
     {
         sugarloaf.rounded_rect(
             None,
@@ -504,7 +503,7 @@ pub fn paint_settings_panel(
         );
         let msg_opts = DrawOpts {
             font_size: 11.0,
-            color: TEXT_PRIMARY,
+            color: pal.text_primary,
             ..DrawOpts::default()
         };
         sugarloaf
@@ -515,7 +514,7 @@ pub fn paint_settings_panel(
     // Footer keybind hints
     let footer_opts = DrawOpts {
         font_size: 11.0,
-        color: TEXT_MUTED,
+        color: pal.text_muted,
         ..DrawOpts::default()
     };
     sugarloaf.text_mut().draw(
@@ -538,7 +537,7 @@ pub fn paint_settings_panel(
                 cy - 1.0,
                 cw + 2.0,
                 ch + 2.0,
-                CONFIRM_BORDER,
+                pal.confirm_border,
                 PANEL_DEPTH,
                 8.0,
                 PANEL_ORDER + 4,
@@ -549,14 +548,14 @@ pub fn paint_settings_panel(
                 cy,
                 cw,
                 ch,
-                CONFIRM_BG,
+                pal.confirm_bg,
                 PANEL_DEPTH,
                 7.0,
                 PANEL_ORDER + 5,
             );
             let warn_title = DrawOpts {
                 font_size: 13.0,
-                color: TEXT_WARN,
+                color: pal.text_warn,
                 bold: true,
                 ..DrawOpts::default()
             };

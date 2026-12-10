@@ -246,14 +246,15 @@ pub fn run_tui(store: &SettingsStore, err: &mut dyn Write) -> i32 {
         }
     };
 
+    let theme_result = crate::ourio::theme_tokens::load_overlay_theme(store.config_dir());
     let mut panel = SettingsPanelState::new(&initial_settings);
     panel.open(&initial_settings);
-    let mut tui_notice: Option<&'static str> = None;
-
+    let mut tui_notice: Option<&'static str> = theme_result.notice;
+    let palette = theme_result.palette;
     loop {
-        if let Err(io_err) = terminal
-            .draw(|frame| settings_tui_render::render(frame, &mut panel, tui_notice))
-        {
+        if let Err(io_err) = terminal.draw(|frame| {
+            settings_tui_render::render(frame, &mut panel, tui_notice, &palette)
+        }) {
             drop(terminal);
             drop(_guard);
             let _ = writeln!(err, "error [settings_tui_io]: draw failed ({io_err})");

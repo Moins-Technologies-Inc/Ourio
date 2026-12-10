@@ -33,8 +33,9 @@ fn render_to_string(
 ) -> String {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("create TestBackend terminal");
+    let palette = crate::ourio::theme_tokens::OverlayPalette::moinstech();
     terminal
-        .draw(|frame| render(frame, panel, tui_notice))
+        .draw(|frame| render(frame, panel, tui_notice, &palette))
         .expect("render settings tui");
     let buf = terminal.backend().buffer();
     let mut out = String::new();

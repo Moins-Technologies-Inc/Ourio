@@ -97,6 +97,8 @@ pub struct NoticeState {
     /// Which of `settings.toml` and `stack.toml` are group- or
     /// world-writable (Q1).
     pub(crate) writable_by_others: WritableByOthers,
+    /// Non-blocking notice when a local `theme.toml` was refused or invalid.
+    pub(crate) theme_notice: Option<&'static str>,
     /// The line a key press dismissed; hidden until the text changes, a save
     /// is refused, or an elevated key newly moves off its safe default (Q4, P2).
     pub(crate) dismissed: Option<String>,
@@ -252,7 +254,7 @@ impl NoticeState {
         } else if self.writable_by_others.any() {
             Self::writable_text(self.writable_by_others).to_owned()
         } else {
-            return None;
+            self.theme_notice?.to_owned()
         };
         if self.elevated_count > 0 && !elevated_is_primary {
             line.push_str("; ");

@@ -26,6 +26,7 @@ use rio_backend::event::WindowId;
 use crate::event::{EventListener, RioEvent};
 use crate::ourio::settings_notice::{NoticeState, WatchCondition};
 use crate::ourio::startup::OurioStartup;
+use crate::ourio::theme_tokens::{load_overlay_theme, OverlayPalette};
 use crate::ourio::watcher::{error_label, OurioSettingsWatcher, WatchSignal};
 use crate::ourio::OurioFrontendHost;
 
@@ -50,6 +51,8 @@ pub(crate) struct LiveSettings {
     notices: NoticeState,
     /// A notice visibility change altered the overlay: the next frame must be repainted.
     redraw_owed: bool,
+    /// Deterministic fingerprint of the currently applied overlay theme.
+    theme_fingerprint: u64,
 }
 
 /// What a successful reload writes to the log.
@@ -126,6 +129,7 @@ impl OurioFrontendHost {
             }
             _ => OurioHostRuntime::from_stack_mode(startup.mode),
         };
+        let mut overlay_palette = OverlayPalette::moinstech();
         let live_settings = if runtime.is_active() {
             let mut notices = NoticeState::at_startup(
                 startup.rejection,
@@ -133,14 +137,20 @@ impl OurioFrontendHost {
                 runtime.settings(),
             );
             notices.writable_by_others = startup.file_writable_by_others;
-            startup.store.map(|store| LiveSettings {
-                store,
-                watcher: None,
-                dir_lost: Arc::new(AtomicBool::new(false)),
-                pending: Arc::new(AtomicBool::new(false)),
-                file_present: startup.file_present,
-                notices,
-                redraw_owed: false,
+            startup.store.map(|store| {
+                let loaded_theme = load_overlay_theme(store.config_dir());
+                overlay_palette = loaded_theme.palette;
+                notices.theme_notice = loaded_theme.notice;
+                LiveSettings {
+                    store,
+                    watcher: None,
+                    dir_lost: Arc::new(AtomicBool::new(false)),
+                    pending: Arc::new(AtomicBool::new(false)),
+                    file_present: startup.file_present,
+                    notices,
+                    redraw_owed: false,
+                    theme_fingerprint: loaded_theme.fingerprint,
+                }
             })
         } else {
             None
@@ -150,6 +160,7 @@ impl OurioFrontendHost {
             is_focused: true,
             is_occluded: false,
             live_settings,
+            overlay_palette,
         };
         let _ = host.publish_notice();
         host
@@ -283,7 +294,7 @@ impl OurioFrontendHost {
         before_read();
         let result = live.store.reload(previous);
         after_read();
-        match result {
+        let settings_redraw = match result {
             Ok(outcome) => {
                 let restart_key_count = outcome.restart_required_keys.len();
                 let changed_count = outcome.changed.len();
@@ -369,7 +380,46 @@ impl OurioFrontendHost {
                 }
                 true
             }
+        };
+        let theme_redraw = self.reload_theme_inner();
+        settings_redraw || theme_redraw
+    }
+
+    /// Reload local `theme.toml` (falling back to `$XDG_CONFIG_HOME/ouro/theme.toml`
+    /// then embedded `moinstech()`) and return `true` when the resolved palette
+    /// or notice changed so windows repaint.
+    fn reload_theme_inner(&mut self) -> bool {
+        let Some(config_dir) = self
+            .live_settings
+            .as_ref()
+            .map(|live| live.store.config_dir().to_path_buf())
+        else {
+            return false;
+        };
+        let loaded = load_overlay_theme(&config_dir);
+        let palette_changed = self.live_settings.as_ref().is_some_and(|live| {
+            live.theme_fingerprint != loaded.fingerprint
+                || self.overlay_palette != loaded.palette
+        });
+        let notice_text_changed = self
+            .live_settings
+            .as_ref()
+            .is_some_and(|live| live.notices.theme_notice != loaded.notice);
+        self.overlay_palette = loaded.palette;
+        if let Some(live) = self.live_settings.as_mut() {
+            live.theme_fingerprint = loaded.fingerprint;
+            if loaded.notice.is_some() && notice_text_changed {
+                live.notices.clear_dismissal();
+            }
+            live.notices.theme_notice = loaded.notice;
         }
+        let notice_changed = self.publish_notice();
+        if notice_changed {
+            if let Some(live) = self.live_settings.as_mut() {
+                live.redraw_owed = true;
+            }
+        }
+        palette_changed || notice_changed
     }
 
     /// Commit staged settings panel edits via [`SettingsStore::apply_batch`]
@@ -428,6 +478,10 @@ impl OurioFrontendHost {
         live.file_present = false;
         live.notices.elevated_count = 0;
         live.notices.writable_by_others = WritableByOthers::default();
+        live.notices.theme_notice = None;
+        let default_theme = ouro_theme::moinstech();
+        live.theme_fingerprint = default_theme.fingerprint();
+        self.overlay_palette = OverlayPalette::from_theme(&default_theme);
         let _ = self.runtime.apply_settings_update(OurioSettings::default());
         let _ = self.publish_notice();
         true
