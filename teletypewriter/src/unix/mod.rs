@@ -602,7 +602,11 @@ pub fn create_pty_with_spawn(
     let uses_default_shell = shell.is_none();
     let shell_program = shell.unwrap_or(&user.shell);
 
-    tracing::info!("spawn {:?} {:?}", shell_program, args);
+    tracing::info!(
+        argc = args.len(),
+        default_shell = uses_default_shell,
+        "spawning pty child"
+    );
 
     let mut builder = {
         #[cfg(target_os = "macos")]
@@ -842,7 +846,11 @@ pub fn create_pty_with_fork(
         &user.shell
     });
 
-    tracing::info!("fork {:?}", shell_program);
+    tracing::info!(
+        argc = args.len(),
+        default_shell = shell.is_none(),
+        "forking pty child"
+    );
 
     let signals = Signals::new([sigconsts::SIGCHLD])?;
 
@@ -1371,6 +1379,158 @@ mod working_dir_spawn_tests {
         let here = real(std::env::current_dir().expect("cwd"));
         for path in ran_in(Some("/rio/working/dir/that/does/not/exist")) {
             assert_eq!(path, here);
+        }
+    }
+}
+
+#[cfg(test)]
+mod log_redaction_tests {
+    use super::{create_pty_with_fork, create_pty_with_spawn};
+    use std::fmt::Write as _;
+    use std::sync::{Arc, Mutex};
+    use tracing::field::{Field, Visit};
+    use tracing::metadata::LevelFilter;
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::subscriber::Interest;
+    use tracing::{Event, Metadata, Subscriber};
+
+    #[derive(Default)]
+    struct EventRecorder {
+        events: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[derive(Default)]
+    struct FieldCollector {
+        rendered: String,
+    }
+
+    impl Visit for FieldCollector {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            let _ = write!(self.rendered, "{}={} ", field.name(), value);
+        }
+
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            let _ = write!(self.rendered, "{}={:?} ", field.name(), value);
+        }
+    }
+
+    impl Subscriber for EventRecorder {
+        fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> Interest {
+            Interest::always()
+        }
+
+        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn max_level_hint(&self) -> Option<LevelFilter> {
+            Some(LevelFilter::TRACE)
+        }
+
+        fn new_span(&self, _span: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &Id, _values: &Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            let mut collector = FieldCollector::default();
+            event.record(&mut collector);
+            if let Ok(mut guard) = self.events.lock() {
+                guard.push(collector.rendered);
+            }
+        }
+
+        fn enter(&self, _span: &Id) {}
+
+        fn exit(&self, _span: &Id) {}
+    }
+
+    #[test]
+    fn spawn_does_not_log_program_args_or_env() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = EventRecorder {
+            events: Arc::clone(&events),
+        };
+        let args = vec![
+            "-c".to_string(),
+            "exit 0 # SECRET_CMD_SENTINEL".to_string(),
+            "--".to_string(),
+            "SECRET_ARG_SENTINEL".to_string(),
+        ];
+        let env = Some(vec![(
+            "OURO_TEST_SECRET_ENV".to_string(),
+            "SECRET_ENV_SENTINEL".to_string(),
+        )]);
+
+        let pty = tracing::subscriber::with_default(subscriber, || {
+            create_pty_with_spawn(Some("/bin/sh"), args, &None, env, 80, 24, 0, 0)
+        })
+        .expect("spawn benign command");
+        drop(pty);
+
+        let recorded = events.lock().expect("lock recorded events");
+        assert!(
+            !recorded.is_empty(),
+            "expected at least one tracing event during PTY spawn"
+        );
+        for line in recorded.iter() {
+            for forbidden in [
+                "/bin/sh",
+                "SECRET_CMD_SENTINEL",
+                "SECRET_ARG_SENTINEL",
+                "SECRET_ENV_SENTINEL",
+            ] {
+                assert!(
+                    !line.contains(forbidden),
+                    "tracing event leaked {forbidden:?}: {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fork_does_not_log_program_args_or_env() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = EventRecorder {
+            events: Arc::clone(&events),
+        };
+        let args = vec![
+            "-c".to_string(),
+            "exit 0 # SECRET_CMD_SENTINEL".to_string(),
+            "--".to_string(),
+            "SECRET_ARG_SENTINEL".to_string(),
+        ];
+        let env = vec![(
+            "OURO_TEST_SECRET_ENV".to_string(),
+            "SECRET_ENV_SENTINEL".to_string(),
+        )];
+
+        let pty = tracing::subscriber::with_default(subscriber, || {
+            create_pty_with_fork(Some("/bin/sh"), &args, &None, &env, 80, 24, 0, 0)
+        })
+        .expect("fork benign command");
+        drop(pty);
+
+        let recorded = events.lock().expect("lock recorded events");
+        assert!(
+            !recorded.is_empty(),
+            "expected at least one tracing event during PTY fork"
+        );
+        for line in recorded.iter() {
+            for forbidden in [
+                "/bin/sh",
+                "SECRET_CMD_SENTINEL",
+                "SECRET_ARG_SENTINEL",
+                "SECRET_ENV_SENTINEL",
+            ] {
+                assert!(
+                    !line.contains(forbidden),
+                    "tracing event leaked {forbidden:?}: {line}"
+                );
+            }
         }
     }
 }
