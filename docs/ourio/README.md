@@ -15,11 +15,16 @@ Tracking issues:
 | [ROADMAP.md](ROADMAP.md) | Ordered dependency-aware milestones (`M0`–`M9`) with checkable exit criteria and no fabricated calendar dates. |
 | [DECISIONS.md](DECISIONS.md) | Confirmed owner decisions (2026-11-29) and open owner decision briefs (`OD-1`–`OD-9`) with options, pros/cons, consequences, and marked recommendations. |
 | [../wiki/live-settings.md](../wiki/live-settings.md) | Live settings (`OUR-037`): the `settings.toml` file, start-up precedence, what applies live, and how unsafe or invalid files are handled. |
+| [reports/startup-performance.md](reports/startup-performance.md) | Start-up performance measurements (`OUR-039`, `OUR-040` Slice 0) and the `E613` Vulkan Mesa device-select layer note. |
 | [RESEARCH.md](RESEARCH.md) | Concise cited summary of verified upstream research (Zellij `v0.45`/`v0.46`, Rio `0.6.0`, Atuin `v18.25.1`, Hermes Agent resume). |
+
+## Vulkan Startup Note (`E613`)
+
+Ourio intentionally leaves Mesa's implicit Vulkan device-selection layer (`libVkLayer_MESA_device_select.so`) under user/system control and does not set `NODEVICE_SELECT=1` itself. Users on single-GPU or hybrid setups who want to test bypassing it (about `~18–20 ms` during `vkCreateInstance` on systems with Mesa alongside NVIDIA) can set `NODEVICE_SELECT=1` in their own environment; see [reports/startup-performance.md](reports/startup-performance.md#10-vulkan-startup-note-mesa-implicit-device-select-layer-e613--od-2) for details.
 
 ## Repository Status Files
 
-- [../../FEATURES.md](../../FEATURES.md) — Feature matrix (`OUR-001`–`OUR-036`), acceptance criteria, and target tests.
+- [../../FEATURES.md](../../FEATURES.md) — Feature matrix (`OUR-001`–`OUR-040`), acceptance criteria, and target tests.
 - [../../CURRENT_WORK.md](../../CURRENT_WORK.md) — Current planning-only stream state.
 - [../../BUILD-GUIDE.md](../../BUILD-GUIDE.md) — Build host rules, toolchain pin (`1.100.0`), and verification commands.
 

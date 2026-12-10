@@ -260,3 +260,17 @@ Release build in the private headless compositor of section 1, 2 warm-ups and 20
 - Timings under load (`r1`, `r2`) are noisy: single runs up to 5,392 ms. Medians and paired differences are used throughout.
 - The probe gained fields and arm names between batches (`r1` has no `resize_applied` field; `analyse.py` derives it from the stored PTY size). The run logic did not change.
 - Not measured: Intel GPU, a machine with few cores, Atuin (absent on the workstation).
+
+## 10. Vulkan Startup Note: Mesa Implicit Device-Select Layer (`E613` / `OD-2`)
+
+On Linux systems where Mesa is installed alongside another Vulkan driver (such as NVIDIA), the Vulkan loader implicitly loads `libVkLayer_MESA_device_select.so` during `vkCreateInstance`. In `#96` startup profiles, that implicit layer accounted for roughly `~18–20 ms` (`9.05–9.34%` of startup CPU samples).
+
+Per owner decision `E613` (`OD-2`), Ourio **intentionally leaves Mesa's implicit Vulkan device-selection layer under user/system control**:
+
+- Ourio does **not** set `NODEVICE_SELECT=1` or `VK_LOADER_LAYERS_DISABLE` itself, does not mutate its process environment for the Vulkan loader, and does not add an Ourio config key to suppress the layer.
+- Leaving loader selection under user/system control preserves standard same-type multi-GPU selection and `MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE=1` behaviour, and avoids leaking loader environment variables into child shells.
+- Users on single-GPU or hybrid setups who want to test bypassing Mesa's implicit device-select layer can set `NODEVICE_SELECT=1` (or `VK_LOADER_LAYERS_DISABLE=*device_select*`) in their own environment when launching Ourio, for example:
+
+```sh
+NODEVICE_SELECT=1 ourio
+```
