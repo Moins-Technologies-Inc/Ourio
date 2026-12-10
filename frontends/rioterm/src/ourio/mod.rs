@@ -21,6 +21,7 @@ pub mod startup;
 pub mod startup_trace;
 #[cfg(test)]
 mod test_support;
+pub mod theme_tokens;
 pub mod watcher;
 
 #[cfg(test)]
@@ -123,6 +124,8 @@ pub struct OurioFrontendHost {
     is_occluded: bool,
     /// Settings store and directory watch; `None` in plain mode.
     live_settings: Option<settings_live::LiveSettings>,
+    /// Resolved semantic overlay colour palette (OuroTheme).
+    overlay_palette: theme_tokens::OverlayPalette,
 }
 
 impl OurioFrontendHost {
@@ -137,7 +140,14 @@ impl OurioFrontendHost {
             is_focused: true,
             is_occluded: false,
             live_settings: None,
+            overlay_palette: theme_tokens::OverlayPalette::moinstech(),
         }
+    }
+
+    /// Return the active semantic [`theme_tokens::OverlayPalette`].
+    #[must_use]
+    pub const fn overlay_palette(&self) -> &theme_tokens::OverlayPalette {
+        &self.overlay_palette
     }
 
     /// Return `true` when running in inert `--plain` or plain-fallback mode.

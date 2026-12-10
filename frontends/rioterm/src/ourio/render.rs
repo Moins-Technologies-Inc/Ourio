@@ -9,12 +9,6 @@ use crate::layout::ContextDimension;
 use crate::ourio::settings_notice::fit_notice;
 use crate::ourio::OurioFrontendHost;
 
-const SIDEBAR_BG: [f32; 4] = [0.09, 0.10, 0.13, 0.94];
-const SIDEBAR_ACTIVE_BG: [f32; 4] = [0.20, 0.34, 0.56, 0.90];
-const PALETTE_BG: [f32; 4] = [0.10, 0.11, 0.15, 0.96];
-const PALETTE_BORDER: [f32; 4] = [0.32, 0.56, 0.95, 0.85];
-const OVERLAY_TEXT: [u8; 4] = [235, 238, 244, 255];
-const OVERLAY_MUTED_TEXT: [u8; 4] = [164, 174, 190, 255];
 const OVERLAY_DEPTH: f32 = 0.08;
 const OVERLAY_ORDER: u8 = 18;
 const SIDEBAR_COMPACT_WIDTH: f32 = 52.0;
@@ -300,6 +294,7 @@ fn paint_settings_notice(
     let Some(notice) = host.settings_notice() else {
         return;
     };
+    let pal = host.overlay_palette();
     // A window too narrow for the line keeps its start and the elevated count.
     let shown = fit_notice(notice, settings_notice_capacity(logical_w));
     let (x, y, width, height) =
@@ -310,14 +305,14 @@ fn paint_settings_notice(
         y,
         width,
         height,
-        PALETTE_BG,
+        pal.palette_bg,
         OVERLAY_DEPTH,
         4.0,
         OVERLAY_ORDER,
     );
     let opts = DrawOpts {
         font_size: 12.0,
-        color: OVERLAY_TEXT,
+        color: pal.text_primary,
         ..DrawOpts::default()
     };
     sugarloaf.text_mut().draw(x + 10.0, y + 7.0, &shown, &opts);
@@ -440,20 +435,21 @@ fn paint_workspace_sidebar(
         return;
     };
 
+    let pal = host.overlay_palette();
     sugarloaf.rect(
         None,
         x,
         0.0,
         width,
         logical_h,
-        SIDEBAR_BG,
+        pal.sidebar_bg,
         OVERLAY_DEPTH,
         OVERLAY_ORDER,
     );
 
     let title_opts = DrawOpts {
         font_size: 12.0,
-        color: OVERLAY_MUTED_TEXT,
+        color: pal.text_muted,
         ..DrawOpts::default()
     };
     let header = if ws.sidebar_mode() == SidebarMode::Compact {
@@ -467,7 +463,7 @@ fn paint_workspace_sidebar(
 
     let item_opts = DrawOpts {
         font_size: 13.0,
-        color: OVERLAY_TEXT,
+        color: pal.text_primary,
         ..DrawOpts::default()
     };
     for (idx, entry) in ws.sidebar_entries().iter().enumerate() {
@@ -482,7 +478,7 @@ fn paint_workspace_sidebar(
                 y - 3.0,
                 (width - 12.0).max(8.0),
                 24.0,
-                SIDEBAR_ACTIVE_BG,
+                pal.sidebar_active_bg,
                 OVERLAY_DEPTH,
                 4.0,
                 OVERLAY_ORDER,
@@ -507,6 +503,7 @@ fn paint_workspace_overview(
         return;
     }
 
+    let pal = host.overlay_palette();
     let layout = overview_panel_layout(logical_w, logical_h);
     sugarloaf.rounded_rect(
         None,
@@ -514,7 +511,7 @@ fn paint_workspace_overview(
         layout.y - 1.0,
         layout.width + 2.0,
         layout.height + 2.0,
-        PALETTE_BORDER,
+        pal.palette_border,
         OVERLAY_DEPTH,
         8.0,
         OVERLAY_ORDER,
@@ -525,7 +522,7 @@ fn paint_workspace_overview(
         layout.y,
         layout.width,
         layout.height,
-        PALETTE_BG,
+        pal.palette_bg,
         OVERLAY_DEPTH,
         7.0,
         OVERLAY_ORDER + 1,
@@ -533,7 +530,7 @@ fn paint_workspace_overview(
 
     let header_opts = DrawOpts {
         font_size: 13.0,
-        color: OVERLAY_TEXT,
+        color: pal.text_primary,
         bold: true,
         ..DrawOpts::default()
     };
@@ -552,7 +549,7 @@ fn paint_workspace_overview(
 
     let item_opts = DrawOpts {
         font_size: 13.0,
-        color: OVERLAY_TEXT,
+        color: pal.text_primary,
         ..DrawOpts::default()
     };
     let selected_idx = ws.overview_selected_index();
@@ -570,7 +567,7 @@ fn paint_workspace_overview(
                 row_y - 3.0,
                 (layout.width - 20.0).max(8.0),
                 24.0,
-                SIDEBAR_ACTIVE_BG,
+                pal.sidebar_active_bg,
                 OVERLAY_DEPTH,
                 4.0,
                 OVERLAY_ORDER + 2,
@@ -595,6 +592,7 @@ fn paint_history_palette(
         return;
     }
 
+    let pal = host.overlay_palette();
     let (x, y, panel_w, panel_h) = history_palette_rect(logical_w, logical_h);
 
     sugarloaf.rounded_rect(
@@ -603,7 +601,7 @@ fn paint_history_palette(
         y - 1.0,
         panel_w + 2.0,
         panel_h + 2.0,
-        PALETTE_BORDER,
+        pal.palette_border,
         OVERLAY_DEPTH,
         8.0,
         OVERLAY_ORDER,
@@ -614,7 +612,7 @@ fn paint_history_palette(
         y,
         panel_w,
         panel_h,
-        PALETTE_BG,
+        pal.palette_bg,
         OVERLAY_DEPTH,
         7.0,
         OVERLAY_ORDER + 1,
@@ -622,7 +620,7 @@ fn paint_history_palette(
 
     let header_opts = DrawOpts {
         font_size: 13.0,
-        color: OVERLAY_TEXT,
+        color: pal.text_primary,
         ..DrawOpts::default()
     };
     let query_display = if ws.history_ui().query().is_empty() {

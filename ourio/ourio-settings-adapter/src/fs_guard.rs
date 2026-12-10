@@ -45,7 +45,7 @@ pub(crate) fn current_owners() -> ExpectedOwners {
 
 /// Result of a guarded read.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum GuardedRead {
+pub enum GuardedRead {
     /// The directory or the file does not exist.
     Missing,
     /// The file is a regular file within the size limit, decoded as UTF-8.
@@ -61,7 +61,7 @@ pub(crate) enum GuardedRead {
 /// components, a directory or file owned by another user, a group- or
 /// world-writable directory, files larger than `max_bytes`, and invalid
 /// UTF-8. Ownership and modes are checked on the open descriptors.
-pub(crate) fn read_guarded(
+pub fn read_guarded(
     dir: &Path,
     name: &str,
     max_bytes: u64,
