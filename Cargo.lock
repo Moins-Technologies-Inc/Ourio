@@ -5041,7 +5041,7 @@ dependencies = [
 
 [[package]]
 name = "ourio-host"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "ourio-a11y-keymap",
  "ourio-hermes",
@@ -5228,7 +5228,7 @@ dependencies = [
 [[package]]
 name = "ouro-config"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Moins-Technologies-Inc/OuroConfig.git?rev=56af027ce2600c2c10515a8d03f1884b21b2b2ac#56af027ce2600c2c10515a8d03f1884b21b2b2ac"
+source = "git+https://github.com/Moins-Technologies-Inc/OuroConfig.git?rev=3b54bbd4fa72fff922ba04aec049784c0861483d#3b54bbd4fa72fff922ba04aec049784c0861483d"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -5241,7 +5241,7 @@ dependencies = [
 [[package]]
 name = "ouro-config"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Moins-Technologies-Inc/OuroConfig.git?rev=87a79ef84fb6eb4e5bc16a6b6fe70d5a16c241ae#87a79ef84fb6eb4e5bc16a6b6fe70d5a16c241ae"
+source = "git+https://github.com/Moins-Technologies-Inc/OuroConfig.git?rev=56af027ce2600c2c10515a8d03f1884b21b2b2ac#56af027ce2600c2c10515a8d03f1884b21b2b2ac"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -5254,12 +5254,12 @@ dependencies = [
 [[package]]
 name = "ouro-runtime"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Moins-Technologies-Inc/OuroRuntime.git?rev=bfa735f5829b98c33913422fb27a5eb94fcd8e5f#bfa735f5829b98c33913422fb27a5eb94fcd8e5f"
+source = "git+https://github.com/Moins-Technologies-Inc/OuroRuntime.git?rev=1dad88dffc67f007eb4f8d46f62a494fa4613270#1dad88dffc67f007eb4f8d46f62a494fa4613270"
 dependencies = [
  "command-fds",
  "futures-core",
  "log",
- "ouro-config 0.1.0 (git+ssh://git@github.com/Moins-Technologies-Inc/OuroConfig.git?rev=56af027ce2600c2c10515a8d03f1884b21b2b2ac)",
+ "ouro-config 0.1.0 (git+https://github.com/Moins-Technologies-Inc/OuroConfig.git?rev=56af027ce2600c2c10515a8d03f1884b21b2b2ac)",
  "rustix 1.1.6",
  "serde",
  "thiserror 2.0.21",
@@ -5272,9 +5272,9 @@ dependencies = [
 [[package]]
 name = "ouro-theme"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Moins-Technologies-Inc/OuroTheme.git?rev=e0eba50e825b26e90027a6fdf5e16674e4e49f89#e0eba50e825b26e90027a6fdf5e16674e4e49f89"
+source = "git+https://github.com/Moins-Technologies-Inc/OuroTheme.git?rev=659dc90687efc39585e279561d28b0a9b37e102b#659dc90687efc39585e279561d28b0a9b37e102b"
 dependencies = [
- "ouro-config 0.1.0 (git+ssh://git@github.com/Moins-Technologies-Inc/OuroConfig.git?rev=87a79ef84fb6eb4e5bc16a6b6fe70d5a16c241ae)",
+ "ouro-config 0.1.0 (git+https://github.com/Moins-Technologies-Inc/OuroConfig.git?rev=3b54bbd4fa72fff922ba04aec049784c0861483d)",
  "ouro-runtime",
  "serde",
  "thiserror 2.0.21",

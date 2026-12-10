@@ -75,7 +75,7 @@ rio-grid = { path = "rio-grid", version = "0.6.0" }
 rio-unicode = { path = "rio-unicode", version = "0.6.0" }
 ourio-stack = { path = "ourio/ourio-stack" }
 ourio-host = { path = "ourio/ourio-host" }
-ouro-theme = { git = "ssh://git@github.com/Moins-Technologies-Inc/OuroTheme.git", rev = "e0eba50e825b26e90027a6fdf5e16674e4e49f89", default-features = false }
+ouro-theme = { git = "https://github.com/Moins-Technologies-Inc/OuroTheme.git", rev = "659dc90687efc39585e279561d28b0a9b37e102b", default-features = false }
 
 raw-window-handle = { version = "0.6.2", features = ["std"] }
 parking_lot = { version = "0.12.5", features = [
