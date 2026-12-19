@@ -314,3 +314,76 @@ fn start_held_logs_a_count_and_nothing_from_the_pane_list() {
     let failing_text = fs::read_to_string(failing_log).expect("log");
     assert_clean(&failing_text, &forbidden(&failing, &dir));
 }
+
+#[test]
+fn the_log_sink_is_a_plain_file_named_by_an_absolute_path() {
+    // Every run below hits a fallback, which is logged at warn level.
+    let warned = |sandbox: &Sandbox, configure: &dyn Fn(&mut Command)| {
+        let bash = sandbox.install_shell("bash");
+        let mut cmd = sandbox.helper();
+        cmd.env("SHELL", &bash).args([
+            "resume",
+            "--session",
+            "not a valid id",
+            "--cwd",
+            "/",
+        ]);
+        configure(&mut cmd);
+        assert!(run(&mut cmd).status.success());
+    };
+
+    // No sink: no file appears anywhere in the sandbox's working directory.
+    let sandbox = Sandbox::new();
+    warned(&sandbox, &|_| {});
+    let entries: Vec<_> = fs::read_dir(sandbox.path())
+        .expect("list")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        5,
+        "only the sandbox's own directories: {entries:?}"
+    );
+
+    // A relative path is not a sink.
+    warned(&sandbox, &|cmd| {
+        cmd.env("OURIO_HERMES_LOG", "relative.log");
+    });
+    assert!(!sandbox.path().join("relative.log").exists());
+    assert!(!Path::new("/relative.log").exists());
+
+    // A symbolic link is not a sink.
+    let target = sandbox.fake_file("link-target.log");
+    fs::write(&target, "").expect("target");
+    let link = sandbox.fake_file("link.log");
+    std::os::unix::fs::symlink(&target, &link).expect("symlink");
+    warned(&sandbox, &|cmd| {
+        cmd.env("OURIO_HERMES_LOG", &link);
+    });
+    assert_eq!(fs::read_to_string(&target).expect("target"), "");
+
+    // The default level is info: the warning is written, to a private file.
+    let log = sandbox.fake_file("plain.log");
+    warned(&sandbox, &|cmd| {
+        cmd.env("OURIO_HERMES_LOG", &log);
+    });
+    let text = fs::read_to_string(&log).expect("log");
+    assert!(
+        text.contains("resume_fallback") && text.contains("invalid_session"),
+        "{text}"
+    );
+    assert!(!text.contains("not a valid id"));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(&log).expect("meta").permissions().mode() & 0o777,
+        0o600
+    );
+
+    // At level error the warning is not written.
+    let quiet = sandbox.fake_file("quiet.log");
+    warned(&sandbox, &|cmd| {
+        cmd.env("OURIO_HERMES_LOG", &quiet)
+            .env("OURIO_HERMES_LOG_LEVEL", "error");
+    });
+    assert_eq!(fs::read_to_string(&quiet).expect("log"), "");
+}

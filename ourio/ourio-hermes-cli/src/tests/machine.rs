@@ -517,6 +517,25 @@ fn in_a_restored_pane_a_quit_registers_the_shell_only_form() {
 }
 
 #[test]
+fn in_a_restored_pane_a_quit_stays_pending_when_another_job_cancels_the_wait() {
+    let seed = spec("ses_seed", "/srv/seed", "work");
+    let mut run = Run::start(FakeHost::at_prompt(), true, Some(seed));
+    let mut expected = vec![resume("ses_seed", "/srv/seed", "work"), Call::Save];
+    run.host().foreground(200);
+    run.host().write("work", "ses_seed", Some("/srv/seed"));
+    run.ticks(1);
+    run.host().job_ends(200); // Hermes is quit on purpose
+    run.ticks(2);
+    run.host().foreground(300); // a command without a breadcrumb, inside the grace period
+    run.ticks(6);
+    assert_eq!(run.calls(), expected);
+    run.host().job_ends(300);
+    run.ticks(4);
+    expected.extend([shell_only("/srv/shell dir"), Call::Save]);
+    assert_eq!(run.calls(), expected, "the quit of Hermes still counts");
+}
+
+#[test]
 fn in_a_restored_pane_a_job_without_a_breadcrumb_keeps_the_seed() {
     let seed = spec("ses_seed", "/srv/seed", "work");
     let mut run = Run::start(FakeHost::at_prompt(), true, Some(seed));
