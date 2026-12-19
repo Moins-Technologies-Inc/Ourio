@@ -81,7 +81,17 @@ fn watch(
     grace_ms: u32,
     configure: impl FnOnce(&mut Command),
 ) -> Child {
-    let mut cmd = sandbox.helper();
+    watch_from(sandbox.helper(), sandbox, shell_pid, grace_ms, configure)
+}
+
+/// The same from a prepared command (the helper, or `env` in front of it).
+fn watch_from(
+    mut cmd: Command,
+    sandbox: &Sandbox,
+    shell_pid: u32,
+    grace_ms: u32,
+    configure: impl FnOnce(&mut Command),
+) -> Child {
     cmd.env("ZELLIJ_SESSION_NAME", SESSION)
         .env("ZELLIJ_PANE_ID", PANE)
         .env("OURIO_HERMES_CLEAR_GRACE_MS", grace_ms.to_string())
@@ -263,7 +273,12 @@ fn sigterm_and_sighup_end_the_watcher_at_once_and_clear_nothing() {
         let sandbox = Sandbox::new();
         let dir = sandbox.work("proj");
         let mut shell = PtyShell::start(&sandbox);
-        let mut watcher = watch(&sandbox, shell.pid, 500, |_| {});
+        // The contract for the hook: the watcher is started with both
+        // signals at their default disposition. The test sets that itself,
+        // so a runner started under `nohup` (SIGHUP ignored, and inherited)
+        // tests the same thing.
+        let as_the_hook_does = sandbox.helper_with_signals("default", &["HUP", "TERM"]);
+        let mut watcher = watch_from(as_the_hook_does, &sandbox, shell.pid, 500, |_| {});
         wait_calls(&sandbox, &[save()]);
         shell.line(&format!("cd '{}'", dir.display()));
         shell.line("hermes-agent-fake ses_signal");
@@ -280,6 +295,29 @@ fn sigterm_and_sighup_end_the_watcher_at_once_and_clear_nothing() {
         calls_stay(&sandbox, &expected, Duration::from_millis(1500));
         assert_silent(&sandbox);
     }
+}
+
+#[test]
+fn a_watcher_started_with_sighup_ignored_ends_with_its_shell_and_clears_nothing() {
+    // What the contract for the hook rules out, pinned as it is: "ignore" is
+    // inherited through `exec` and the helper cannot set it back without
+    // `unsafe` code. Such a watcher outlives the hang-up, does nothing on
+    // it, and still ends when its shell does.
+    let sandbox = Sandbox::new();
+    let mut shell = PtyShell::start(&sandbox);
+    let ignoring = sandbox.helper_with_signals("ignore", &["HUP"]);
+    let mut watcher = watch_from(ignoring, &sandbox, shell.pid, 500, |_| {});
+    wait_calls(&sandbox, &[save()]);
+
+    send_signal(watcher.id(), "HUP");
+    calls_stay(&sandbox, &[save()], Duration::from_millis(1500));
+    assert!(
+        watcher.try_wait().expect("look at the watcher").is_none(),
+        "SIGHUP is ignored, as inherited"
+    );
+    stop(watcher, &mut shell);
+    assert_eq!(sandbox.zellij_calls(), [save()], "nothing was cleared");
+    assert_silent(&sandbox);
 }
 
 #[test]
@@ -384,6 +422,61 @@ fn a_profile_session_is_registered_with_its_profile() {
         &[save(), register("ses_profile", &dir, "work"), save()],
     );
     stop(watcher, &mut shell);
+}
+
+#[test]
+fn the_default_home_is_the_root_even_under_a_directory_called_profiles() {
+    // Without `HERMES_HOME` the home is `<HOME>/.hermes`, and Hermes uses it
+    // as the root whatever its path looks like. Mapped by the shape of the
+    // path it would be the profile `.hermes` of the directory above, which
+    // is no profile name, and its breadcrumb would never be found.
+    let sandbox = Sandbox::new();
+    let user_home = fs::canonicalize(sandbox.path())
+        .expect("sandbox root")
+        .join("profiles");
+    let hermes_home = user_home.join(".hermes");
+    fs::create_dir_all(&hermes_home).expect("default Hermes home");
+    let dir = sandbox.work("proj");
+    let mut shell = PtyShell::start(&sandbox);
+    let watcher = watch(&sandbox, shell.pid, 500, |cmd| {
+        cmd.env_remove("HERMES_HOME").env("HOME", &user_home);
+    });
+    wait_calls(&sandbox, &[save()]);
+    shell.line(&format!("cd '{}'", dir.display()));
+    shell.line(&format!(
+        "HERMES_HOME='{}' hermes-agent-fake ses_default_home",
+        hermes_home.display()
+    ));
+    wait_calls(
+        &sandbox,
+        &[
+            save(),
+            register("ses_default_home", &dir, "default"),
+            save(),
+        ],
+    );
+    stop(watcher, &mut shell);
+}
+
+#[test]
+fn the_retry_setting_of_the_environment_reaches_the_watcher() {
+    // Zellij fails every call. The save at the start is tried once and then
+    // repeated as often as the environment says (default: twice).
+    for (setting, attempts) in [(Some("0"), 1), (None, 3), (Some("4"), 5)] {
+        let sandbox = Sandbox::new();
+        sandbox.touch("zellij.fail", "");
+        let mut shell = PtyShell::start(&sandbox);
+        let watcher = watch(&sandbox, shell.pid, 500, |cmd| {
+            cmd.env("OURIO_HERMES_RETRY_PAUSE_MS", "0");
+            if let Some(count) = setting {
+                cmd.env("OURIO_HERMES_RETRY_COUNT", count);
+            }
+        });
+        let expected = vec![save(); attempts];
+        wait_calls(&sandbox, &expected);
+        calls_stay(&sandbox, &expected, Duration::from_millis(1500));
+        stop(watcher, &mut shell);
+    }
 }
 
 #[test]

@@ -6,6 +6,20 @@ use thiserror::Error;
 
 /// Errors returned by `ourio-hermes` command building, breadcrumb resolution,
 /// serialization policy validation, and Zellij resurrection registration.
+///
+/// The text of an error may carry a path or what another program printed.
+/// A caller that logs must map the variant to a word of its own and drop
+/// the text.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_hermes::{HermesRecoveryError, ProfileName};
+///
+/// let refused = ProfileName::new("Not A Profile").expect_err("refused");
+/// assert!(matches!(refused, HermesRecoveryError::InvalidProfileName { .. }));
+/// assert!(refused.to_string().starts_with("invalid Hermes profile name"));
+/// ```
 #[derive(Debug, Error)]
 pub enum HermesRecoveryError {
     /// The configured binary name or path is invalid or unsafe.

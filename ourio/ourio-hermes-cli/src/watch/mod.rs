@@ -14,10 +14,9 @@
 //! would outlive a hang-up until its shell is gone; it still ends then, and
 //! still clears nothing, because the shell's end is what it waits for.
 
+pub(crate) mod host;
 pub(crate) mod jobs;
 pub(crate) mod machine;
-
-mod host;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

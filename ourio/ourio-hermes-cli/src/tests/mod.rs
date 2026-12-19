@@ -6,4 +6,5 @@ mod jobs;
 mod machine;
 mod plans;
 mod procfs;
+mod refusals;
 mod retry;

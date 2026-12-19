@@ -104,6 +104,10 @@ impl Host for ProcessHost {
     }
 
     fn read(&mut self, profile: &ProfileName) -> Result<Option<TtyBreadcrumb>, Reason> {
+        // Only the reason word leaves this function. The library's error
+        // text names the breadcrumb file (malformed JSON, a symbolic link,
+        // a file that is not regular or too large) and is dropped here,
+        // never logged.
         self.resolver.read(profile).map_err(|err| Reason::of(&err))
     }
 

@@ -126,6 +126,14 @@ fn the_watcher_logs_events_without_any_sentinel() {
     .expect("bad breadcrumb");
     sleep(Duration::from_secs(5));
 
+    // A breadcrumb that is not JSON at all: the library's error for it
+    // carries the path of the file, which must stay out of the log.
+    shell.line("sleep 4");
+    sleep(Duration::from_millis(1500));
+    fs::write(&crumb, "{\"session_id\": SENTINELCRUMB_2c not json")
+        .expect("malformed breadcrumb");
+    sleep(Duration::from_secs(4));
+
     // Zellij fails and prints sentinels on both streams.
     sandbox.touch("zellij.fail", "");
     shell.line(&format!("hermes-agent-fake {ID} {PROFILE}"));
@@ -147,9 +155,19 @@ fn the_watcher_logs_events_without_any_sentinel() {
             "resurrection_registered",
             "resurrection_cleared",
             "breadcrumb_rejected",
+            "invalid_session",
+            "malformed",
             "registration_failed",
             "foreground_changed",
             "pane_id",
+            // The counters of plan section 7, at trace level.
+            "register_timed",
+            "register_ms=",
+            "save_timed",
+            "save_ms=",
+            "watcher_wake_ups",
+            "wake_ups=",
+            "elapsed_ms=",
         ],
     );
     assert_clean(&log_text, &forbidden(&sandbox, &dir));
@@ -269,7 +287,10 @@ fn resume_and_run_resume_log_and_print_without_any_sentinel() {
     );
 
     let log_text = fs::read_to_string(log).expect("log");
-    assert_events(&log_text, &["resume_fallback", "reason"]);
+    assert_events(
+        &log_text,
+        &["resume_fallback", "reason", "check_timed", "check_ms="],
+    );
     assert_clean(&log_text, &never);
 }
 
