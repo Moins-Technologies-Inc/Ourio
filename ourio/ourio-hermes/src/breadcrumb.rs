@@ -316,7 +316,7 @@ fn epoch_secs_to_system_time(
 /// components and no NUL bytes, and returns a normalized `PathBuf` with any
 /// trailing or redundant slashes stripped so `symlink_metadata` inspects the
 /// symlink itself rather than traversing through it.
-fn normalize_and_validate_hermes_home(
+pub(crate) fn normalize_and_validate_hermes_home(
     path: &Path,
 ) -> Result<PathBuf, HermesRecoveryError> {
     let bytes = path.as_os_str().as_bytes();
@@ -357,7 +357,9 @@ fn normalize_and_validate_hermes_home(
 /// Returns `Ok(false)` if any component does not exist, `Err(SymlinkRejected)`
 /// if any component is a symlink, or `Ok(true)` if all components exist and are
 /// non-symlinks.
-fn verify_ancestor_chain(target_dir: &Path) -> Result<bool, HermesRecoveryError> {
+pub(crate) fn verify_ancestor_chain(
+    target_dir: &Path,
+) -> Result<bool, HermesRecoveryError> {
     let mut cumulative = PathBuf::from("/");
     for seg in target_dir.as_os_str().as_bytes().split(|&b| b == b'/') {
         if seg.is_empty() {
@@ -385,7 +387,9 @@ fn verify_ancestor_chain(target_dir: &Path) -> Result<bool, HermesRecoveryError>
 }
 
 /// Opens a directory with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
-fn open_dir_nofollow(dir: &Path) -> Result<Option<fs::File>, HermesRecoveryError> {
+pub(crate) fn open_dir_nofollow(
+    dir: &Path,
+) -> Result<Option<fs::File>, HermesRecoveryError> {
     match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -412,7 +416,10 @@ struct OpenedAncestors<'a> {
     sessions_id: (u64, u64),
 }
 
-fn dir_identity(file: &fs::File, path: &Path) -> Result<(u64, u64), HermesRecoveryError> {
+pub(crate) fn dir_identity(
+    file: &fs::File,
+    path: &Path,
+) -> Result<(u64, u64), HermesRecoveryError> {
     let meta = file.metadata().map_err(|source| HermesRecoveryError::Io {
         path: Some(path.to_path_buf()),
         source,
@@ -420,7 +427,7 @@ fn dir_identity(file: &fs::File, path: &Path) -> Result<(u64, u64), HermesRecove
     Ok((meta.dev(), meta.ino()))
 }
 
-fn verify_dir_identity(
+pub(crate) fn verify_dir_identity(
     path: &Path,
     expected: (u64, u64),
 ) -> Result<bool, HermesRecoveryError> {

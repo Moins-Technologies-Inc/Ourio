@@ -50,6 +50,20 @@ pub enum HermesRecoveryError {
         reason: &'static str,
     },
 
+    /// A terminal device name cannot be turned into a breadcrumb key.
+    #[error("invalid terminal device: {reason}")]
+    InvalidTtyDevice {
+        /// Human-readable validation failure reason.
+        reason: &'static str,
+    },
+
+    /// A Hermes profile name failed validation.
+    #[error("invalid Hermes profile name: {reason}")]
+    InvalidProfileName {
+        /// Human-readable validation failure reason.
+        reason: &'static str,
+    },
+
     /// A serialization policy parameter was out of range.
     #[error("invalid serialization policy: {reason}")]
     InvalidPolicy {
