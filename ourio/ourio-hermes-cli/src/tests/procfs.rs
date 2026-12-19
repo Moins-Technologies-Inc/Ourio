@@ -3,7 +3,6 @@
 //! process names are never looked at.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use tempfile::tempdir;
@@ -165,32 +164,32 @@ fn group_membership_is_read_from_the_group_field_only() {
 }
 
 #[test]
-fn the_user_is_read_from_the_given_proc_root_not_from_the_real_one() {
-    let me = fs::metadata("/proc/self").expect("own entry").uid();
-    if me == 0 {
-        eprintln!("SKIPPED: every file belongs to the superuser's own processes");
-        return;
-    }
-    // A fake /proc whose `self` belongs to another user (the system root
-    // directory is owned by uid 0): the entries below, owned by the user
-    // running the test, are then processes of someone else.
+fn a_member_that_runs_as_another_user_keeps_its_group_alive() {
+    // A fake /proc whose `self` belongs to another user than the entries
+    // below it (the system root directory is owned by uid 0, the entries by
+    // the user running the test): seen from `self`, pid 30 is a process of
+    // someone else. That is a job started through `sudo`: it runs as another
+    // user and stays in the process group the shell gave it. Its group is
+    // alive, so a suspended job of that kind is not taken as ended.
     let foreign = tempdir().expect("tempdir");
     std::os::unix::fs::symlink("/", foreign.path().join("self")).expect("self link");
-    write_stat(foreign.path(), 30, &stat_line(30, "job", 'S', 300, 10));
+    write_stat(foreign.path(), 30, &stat_line(30, "job", 'T', 300, 10));
+    write_stat(foreign.path(), 31, &stat_line(31, "gone", 'Z', 310, 10));
     assert_eq!(
-        live_groups(foreign.path()),
-        Some(Default::default()),
-        "entries of another user than the owner of <proc root>/self are skipped"
+        live_groups(foreign.path())
+            .expect("listed")
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [300],
+        "the owner of an entry is not looked at; a zombie is still no member"
     );
 
-    // The same entries under a `self` that belongs to this user count.
+    // The same entry under a `self` of this user, and without any `self`.
     let own = tempdir().expect("tempdir");
     fs::create_dir_all(own.path().join("self")).expect("self dir");
-    write_stat(own.path(), 30, &stat_line(30, "job", 'S', 300, 10));
+    write_stat(own.path(), 30, &stat_line(30, "job", 'T', 300, 10));
     assert!(live_groups(own.path()).expect("listed").contains(&300));
-
-    // Without a `self` entry nothing can be compared, so every entry counts.
     let bare = tempdir().expect("tempdir");
-    write_stat(bare.path(), 30, &stat_line(30, "job", 'S', 300, 10));
+    write_stat(bare.path(), 30, &stat_line(30, "job", 'T', 300, 10));
     assert!(live_groups(bare.path()).expect("listed").contains(&300));
 }

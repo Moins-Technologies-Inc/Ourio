@@ -3,6 +3,7 @@
 mod isolated;
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -364,7 +365,12 @@ impl Drop for DisposableZellijSession {
 #[test]
 fn f7_real_zellij_v0_46_accepts_set_resurrect_command() {
     if !Path::new(ZELLIJ_BIN).exists() {
-        eprintln!("SKIPPED: {ZELLIJ_BIN} not present on this host");
+        // Written to the stream itself: the test harness captures what
+        // `eprintln!` prints in a passing test, and a skip must be seen.
+        let _ = std::io::stderr().lock().write_all(
+            b"SKIPPED: zellij not installed \
+              (f7_real_zellij_v0_46_accepts_set_resurrect_command did not run)\n",
+        );
         return;
     }
     if let Some(private) = PrivateEnv::of_this_process() {

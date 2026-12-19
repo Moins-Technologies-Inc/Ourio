@@ -24,7 +24,7 @@ One watcher per pane, started detached by the hook of the pane's first interacti
 1. It records the identity (inode and modification time) of this terminal's breadcrumb in the Hermes home root and in every profile, before anything else. Then it registers its seed (a restored pane) or, unseeded in a helper-rooted pane, the `--shell-only` form, and saves the session once.
 2. Once a second it reads the shell's line in `/proc/<pid>/stat` (parsed from the last `)`) and one `lstat` per Hermes home. It never reads a process name or a command line.
 3. Foreground start: the terminal's foreground group is not the shell's. From then on a breadcrumb whose identity differs from the last record taken while the shell was idle is read and registered as `<helper> resume --session <id> --cwd <dir> --profile <name>`, followed by `save-session`. No clock is compared, so a breadcrumb left on a reused pts number is never registered.
-4. Foreground end: the terminal is back with the shell and none of the groups seen has a member left (a suspended job keeps its members). Membership is read with one walk over the user's own entries of `/proc`, at that moment.
+4. Foreground end: the terminal is back with the shell and none of the groups seen has a member left (a suspended job keeps its members). Membership is read with one walk over `/proc`, at that moment. Every process counts, whoever it runs as: a job started through `sudo` stays in its group, so a suspended one is not taken as ended. Only the stat line is read, which every user may read.
 5. After the grace period, if the shell is alive and the Zellij server is alive, the quit was deliberate. A plain pane has its registration cleared. A helper-rooted pane gets `<helper> resume --shell-only --cwd <dir>` instead, and only if a breadcrumb was accepted in that job.
 
 Rules the steps above depend on:
@@ -87,7 +87,7 @@ Started by the picker just before the Zellij client, after a restore. It waits u
 | `HERMES_HOME`, `HOME` | `watch` | the Hermes home (`<HOME>/.hermes` by default); read-only |
 | `SHELL`, `PATH` | `resume`, `run-resume` | the user's shell; where `hermes` is looked up |
 
-Numbers are plain decimal digits; a sign, white space or a value outside the bounds means the default. With the largest retry values and the 5 s limit of one Zellij call, one registration keeps the watcher busy for at most 40 s.
+Numbers are plain decimal digits; a sign, white space or a value outside the bounds means the default. With the largest retry values and the 5 s limit of one Zellij call, one call keeps the watcher busy for at most 40 s. That is per call, not per registration: a registration is followed by a save, so one that succeeds at its last attempt and whose save then fails takes up to 80 s.
 
 ## Contract for Slice 3 (hooks, launch plan, settings)
 
@@ -134,6 +134,7 @@ It starts 20 watchers (`OURIO_HERMES_T3_WATCHERS`), each on a real idle interact
 - Hermes started in a nested shell is registered, but its quit is noticed only when the nested shell ends. Hermes inside a nested multiplexer or `script` has another terminal and is not registered.
 - A crash of Hermes counts as a quit. A suspended job that is killed while it stays in the background is noticed at the next return of the terminal to the shell.
 - A foreground job shorter than one second may never be seen.
+- Where `/proc` is mounted with `hidepid`, the processes of other users cannot be seen. A suspended job whose processes all run as another user (through `sudo`) then counts as ended, and the registration is cleared after the grace period.
 - A breadcrumb written while its home could not be looked at is not registered until it changes again.
 - The session check reports a session above Hermes's export limit (`sessions.max_export_messages`, default 20000) like a missing one.
 - A Hermes home reached through a symbolic link is refused, as by the pane resolver.

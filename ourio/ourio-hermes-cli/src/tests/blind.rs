@@ -4,7 +4,7 @@
 
 use ourio_hermes::ProfileName;
 
-use super::machine::{Call, FakeHost, Run, resume};
+use super::machine::{Call, FakeHost, Run, resume, spec};
 
 fn work() -> ProfileName {
     ProfileName::new("work").expect("valid profile name")
@@ -35,6 +35,27 @@ fn a_failed_start_record_does_not_let_a_stale_breadcrumb_be_registered() {
             Call::Save
         ]
     );
+}
+
+#[test]
+fn the_seed_of_a_restored_pane_is_registered_also_without_a_start_record() {
+    // The seed comes from the pane's own saved command, not from a
+    // breadcrumb: a start record that could not be taken says nothing
+    // about it. Skipping it would drop the registration of a restored pane
+    // at the first save.
+    let mut host = FakeHost::at_prompt();
+    host.write("default", "ses_stale", Some("/srv/old"));
+    host.blind_records = 1;
+    let seed = spec("ses_seed", "/srv/seed", "work");
+    let mut run = Run::start(host, true, Some(seed));
+    let expected = [resume("ses_seed", "/srv/seed", "work"), Call::Save];
+    assert_eq!(run.calls(), expected, "the seed is registered, then saved");
+
+    // The stale breadcrumb stays out all the same, at the prompt and in a job.
+    run.ticks(2);
+    run.host().foreground(200);
+    run.ticks(3);
+    assert_eq!(run.calls(), expected);
 }
 
 #[test]

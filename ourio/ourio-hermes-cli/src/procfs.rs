@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 /// The fields of `/proc/<pid>/stat` the helper uses.
@@ -113,29 +113,26 @@ fn read_stat(file: &File) -> Option<Stat> {
     parse_stat(std::str::from_utf8(buf.get(..len)?).ok()?)
 }
 
-/// Collects the process groups that have a live member among this user's
-/// processes, in one walk over `proc_root`.
+/// Collects the process groups that have a live member, in one walk over
+/// `proc_root`.
 ///
 /// Only the group field of each stat line is looked at. The walk is done at
 /// the moment the terminal returns to the shell (and when the list of
-/// remembered groups has to be pruned), never at an idle tick. The user is
-/// the owner of `<proc_root>/self`; when that cannot be read, every entry
-/// counts. `None` when `proc_root` cannot be listed: the caller then assumes
-/// that every group still lives, so nothing is cleared on a guess.
+/// remembered groups has to be pruned), never at an idle tick. `None` when
+/// `proc_root` cannot be listed: the caller then assumes that every group
+/// still lives, so nothing is cleared on a guess.
+///
+/// Every process counts, whoever it runs as: a job started through `sudo`
+/// runs as another user and stays in the group the shell gave it, so a
+/// suspended one must not look ended. The stat line is readable by every
+/// user. Limit: where `/proc` is mounted with `hidepid`, the entries of
+/// other users are missing or unreadable, and such a job is not seen.
 pub(crate) fn live_groups(proc_root: &Path) -> Option<BTreeSet<i32>> {
     let entries = fs::read_dir(proc_root).ok()?;
-    let own_user = fs::metadata(proc_root.join("self"))
-        .map(|meta| meta.uid())
-        .ok();
     let mut groups = BTreeSet::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
-            continue;
-        }
-        if let Some(user) = own_user
-            && entry.metadata().is_ok_and(|meta| meta.uid() != user)
-        {
             continue;
         }
         let Ok(text) = fs::read_to_string(entry.path().join("stat")) else {

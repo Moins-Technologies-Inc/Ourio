@@ -1,6 +1,12 @@
 //! The log sink is opened without following a symbolic link, never waits
 //! for a FIFO, and is a private regular file of the user also when the file
 //! exists already (review of Slice 1, minor 9).
+//!
+//! Not tested here: the owner check of `open_sink` (a file of another user
+//! is no sink). A test needs a file owned by a second user that this user
+//! may open for appending, and creating one takes a second account or
+//! privileges, which a test run has not got. The check is covered by review
+//! only.
 
 mod common;
 
