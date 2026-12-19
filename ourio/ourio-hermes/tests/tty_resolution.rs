@@ -40,6 +40,16 @@ fn crumb_json(session: &str, cwd: &str) -> String {
     format!(r#"{{"session_id":"{session}","cwd":"{cwd}","ts":1.5}}"#)
 }
 
+/// Makes a directory writable again when a test ends, also when it fails, so
+/// that the temporary directory can always be removed.
+struct RestoreWritable(PathBuf);
+
+impl Drop for RestoreWritable {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
 fn names(list: &[ProfileName]) -> Vec<&str> {
     list.iter().map(ProfileName::as_str).collect()
 }
@@ -348,6 +358,7 @@ fn the_resolver_opens_files_read_only() {
         .expect("set mtime");
     let dir = sessions_dir(home.path(), Some("work"));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).expect("chmod file");
+    let _writable_again = RestoreWritable(dir.clone());
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).expect("chmod dir");
     let before = fs::metadata(&path).expect("metadata");
 
@@ -371,7 +382,6 @@ fn the_resolver_opens_files_read_only() {
         1,
         "no file may be created beside the breadcrumb"
     );
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("restore dir");
 }
 
 #[test]
