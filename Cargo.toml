@@ -23,6 +23,7 @@ exclude = [
     "ourio/ourio-atuin",
     "ourio/ourio-automation",
     "ourio/ourio-hermes",
+    "ourio/ourio-hermes-cli",
     "ourio/ourio-history-search",
     "ourio/ourio-layout-editor",
     "ourio/ourio-links",
