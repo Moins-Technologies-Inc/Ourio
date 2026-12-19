@@ -7,6 +7,16 @@ use std::path::{Component, Path, PathBuf};
 use crate::error::HermesRecoveryError;
 
 /// Number of characters Hermes keeps of a sanitised terminal device name.
+///
+/// # Examples
+///
+/// ```
+/// use ourio_hermes::{MAX_TTY_KEY_BODY_CHARS, tty_breadcrumb_key};
+///
+/// let long_device = format!("/dev/{}", "x".repeat(300));
+/// let key = tty_breadcrumb_key(&long_device).expect("valid device");
+/// assert_eq!(key.len(), "tty-".len() + MAX_TTY_KEY_BODY_CHARS);
+/// ```
 pub const MAX_TTY_KEY_BODY_CHARS: usize = 120;
 
 /// Longest permitted profile name, in bytes.
@@ -96,6 +106,16 @@ impl ProfileName {
     ///
     /// Returns [`HermesRecoveryError::InvalidProfileName`] when `raw` does not
     /// match `^[a-z0-9][a-z0-9_-]{0,63}$`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_hermes::ProfileName;
+    ///
+    /// assert!(ProfileName::new("team_a-2").is_ok());
+    /// assert!(ProfileName::new("-leading-dash").is_err());
+    /// assert!(ProfileName::new("").is_err());
+    /// ```
     pub fn new(raw: impl AsRef<str>) -> Result<Self, HermesRecoveryError> {
         let s = raw.as_ref();
         if s.is_empty() || s.len() > MAX_PROFILE_NAME_LEN {
@@ -121,18 +141,43 @@ impl ProfileName {
     }
 
     /// Returns the profile of the Hermes home root, `default`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_hermes::ProfileName;
+    ///
+    /// assert_eq!(ProfileName::default_profile().as_str(), "default");
+    /// ```
     #[must_use]
     pub fn default_profile() -> Self {
         Self(DEFAULT_PROFILE.to_owned())
     }
 
     /// Returns the validated name as a string slice.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_hermes::ProfileName;
+    ///
+    /// assert_eq!(ProfileName::new("work").expect("valid name").as_str(), "work");
+    /// ```
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// Returns `true` for the profile of the Hermes home root.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ourio_hermes::ProfileName;
+    ///
+    /// assert!(ProfileName::new("default").expect("valid name").is_default());
+    /// assert!(!ProfileName::new("work").expect("valid name").is_default());
+    /// ```
     #[must_use]
     pub fn is_default(&self) -> bool {
         self.0 == DEFAULT_PROFILE

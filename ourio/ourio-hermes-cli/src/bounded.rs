@@ -3,6 +3,16 @@
 //! Standard input is the null device, standard error is discarded, standard
 //! output is discarded or captured up to a cap. Nothing the program prints is
 //! ever logged or passed on.
+//!
+//! At the time limit the program itself is killed and reaped before this
+//! module returns. **Limit:** processes the program started on its own
+//! (grandchildren) are not signalled. The standard library can signal only
+//! a direct child; reaching a whole process group needs `kill(2)` with a
+//! negative pid, which is `unsafe` code and forbidden in this crate. Such a
+//! process is left to the system: it holds none of the helper's streams
+//! (input is the null device, output is discarded, and a capture pipe is no
+//! longer read), and it is adopted by the init process. Neither `zellij
+//! action` nor `hermes sessions export` is known to leave one behind.
 
 use std::io::{self, Read};
 use std::process::{Child, Command, Stdio};

@@ -1,8 +1,10 @@
 //! Regression tests for round-1 review findings F1–F8 (`OUR-M4-2`).
 
+mod isolated;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
@@ -16,6 +18,8 @@ use ourio_hermes::{
     sanitize_banner_text,
 };
 use tempfile::tempdir;
+
+use isolated::PrivateEnv;
 
 static STUB_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -330,64 +334,87 @@ fn f6_recover_with_fresh_shell_falls_back_when_requested_cwd_missing_on_disk() {
     ));
 }
 
+const ZELLIJ_BIN: &str = "/usr/bin/zellij";
+
+/// Kills and deletes the test session when the test ends, also when it fails.
 struct DisposableZellijSession {
-    socket_dir: PathBuf,
-    config_dir: PathBuf,
     session_name: String,
 }
 
 impl Drop for DisposableZellijSession {
     fn drop(&mut self) {
-        let _ = Command::new("/usr/bin/zellij")
-            .args(["kill-session", &self.session_name])
-            .env("ZELLIJ_SOCKET_DIR", &self.socket_dir)
-            .env("ZELLIJ_CONFIG_DIR", &self.config_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        let _ = Command::new("/usr/bin/zellij")
-            .args(["delete-session", "--force", &self.session_name])
-            .env("ZELLIJ_SOCKET_DIR", &self.socket_dir)
-            .env("ZELLIJ_CONFIG_DIR", &self.config_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // The environment of this process is the private one (see `isolated`).
+        for args in [
+            vec!["kill-session", self.session_name.as_str()],
+            vec!["delete-session", "--force", self.session_name.as_str()],
+        ] {
+            let _ = Command::new(ZELLIJ_BIN)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 }
 
+/// Starts the real `zellij`. It runs in a child process whose home, cache,
+/// configuration, data, state and socket directories are all private, so the
+/// user's own Zellij cache and sessions are never touched.
 #[test]
 fn f7_real_zellij_v0_46_accepts_set_resurrect_command() {
-    let zellij_bin = Path::new("/usr/bin/zellij");
-    if !zellij_bin.exists() {
-        eprintln!("SKIPPED: /usr/bin/zellij not present on this host");
+    if !Path::new(ZELLIJ_BIN).exists() {
+        eprintln!("SKIPPED: {ZELLIJ_BIN} not present on this host");
+        return;
+    }
+    if let Some(private) = PrivateEnv::of_this_process() {
+        f7_in_private_env(&private);
         return;
     }
 
+    let private = PrivateEnv::create();
+    let outcome = std::panic::catch_unwind(|| {
+        private.rerun("f7_real_zellij_v0_46_accepts_set_resurrect_command")
+    });
+    // Whatever happened, no server of the private socket directory stays behind.
+    for args in [
+        ["kill-all-sessions", "--yes"].as_slice(),
+        ["delete-all-sessions", "--yes", "--force"].as_slice(),
+    ] {
+        let _ = private
+            .command(ZELLIJ_BIN)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+    // The redirection is real: Zellij kept its cache below the private root.
+    let private_cache = private.cache_home().join("zellij");
+    assert!(
+        private_cache.is_dir(),
+        "zellij wrote its cache into the private cache home {}",
+        private_cache.display()
+    );
+}
+
+fn f7_in_private_env(private: &PrivateEnv) {
+    let zellij_bin = Path::new(ZELLIJ_BIN);
     let _lock = STUB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let tmp = tempfile::Builder::new()
-        .prefix("zj")
-        .tempdir_in("/tmp")
-        .expect("short tempdir in /tmp");
-    let socket_dir = tmp.path().join("s");
-    let config_dir = tmp.path().join("c");
-    let workspace_dir = tmp.path().join("w");
-    fs::create_dir_all(&socket_dir).expect("mkdir socket_dir");
-    fs::create_dir_all(&config_dir).expect("mkdir config_dir");
+    let socket_dir = private.socket_dir();
+    let workspace_dir = private.root().join("w");
+    fs::create_dir_all(private.zellij_config_dir()).expect("mkdir config_dir");
     fs::create_dir_all(&workspace_dir).expect("mkdir workspace_dir");
 
     let session_name = format!("oh{}", std::process::id());
     let _guard = DisposableZellijSession {
-        socket_dir: socket_dir.clone(),
-        config_dir: config_dir.clone(),
         session_name: session_name.clone(),
     };
 
     let start = Command::new(zellij_bin)
         .args(["attach", "-b", &session_name])
-        .env("ZELLIJ_SOCKET_DIR", &socket_dir)
-        .env("ZELLIJ_CONFIG_DIR", &config_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -405,8 +432,7 @@ fn f7_real_zellij_v0_46_accepts_set_resurrect_command() {
     while Instant::now() < deadline {
         if let Ok(out) = Command::new(zellij_bin)
             .args(["list-sessions", "--no-formatting"])
-            .env("ZELLIJ_SOCKET_DIR", &socket_dir)
-            .env("ZELLIJ_CONFIG_DIR", &config_dir)
+            .stdin(Stdio::null())
             .output()
             && out.status.success()
             && String::from_utf8_lossy(&out.stdout).contains(&session_name)

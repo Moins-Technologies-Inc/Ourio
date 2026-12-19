@@ -7,10 +7,11 @@
 //! log call: every reason is one of the fixed words of [`Reason`].
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{self, File, OpenOptions};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use ourio_hermes::HermesRecoveryError;
 use tracing::Level;
@@ -85,6 +86,11 @@ pub(crate) enum Reason {
     Io,
     /// Neither the breadcrumb nor the shell gives a usable directory.
     NoDirectory,
+    /// The breadcrumb of a Hermes home (the root or a profile) cannot be
+    /// looked at.
+    HomeUnreadable,
+    /// The profile directory of the Hermes home cannot be listed.
+    ProfilesUnlisted,
 }
 
 impl Reason {
@@ -123,6 +129,8 @@ impl Reason {
             Self::Malformed => "malformed",
             Self::Io => "io",
             Self::NoDirectory => "no_directory",
+            Self::HomeUnreadable => "home_unreadable",
+            Self::ProfilesUnlisted => "profiles_unlisted",
         }
     }
 
@@ -161,29 +169,20 @@ pub(crate) fn reason_of(error: &anyhow::Error) -> Reason {
         .unwrap_or(Reason::Io)
 }
 
+/// A duration in whole milliseconds, for the timing fields of the log.
+pub(crate) fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// Installs the log sink when one is configured; without one the helper logs
 /// nothing and writes nothing to its standard streams.
 ///
-/// `OURIO_HERMES_LOG` names the file (absolute path, appended to, created
-/// with mode 0600, never a symbolic link); `OURIO_HERMES_LOG_LEVEL` is
-/// `error`, `warn`, `info` (default), `debug` or `trace`. A sink that cannot
-/// be opened is ignored silently: logging must never stop the helper.
+/// `OURIO_HERMES_LOG` names the file (see [`open_sink`]);
+/// `OURIO_HERMES_LOG_LEVEL` is `error`, `warn`, `info` (default), `debug` or
+/// `trace`. A sink that cannot be opened is ignored silently: logging must
+/// never stop the helper.
 pub(crate) fn init(env: &Env) {
-    let Some(path) = env.get(LOG).map(Path::new) else {
-        return;
-    };
-    if !path.is_absolute() {
-        return;
-    }
-    if fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_file()) {
-        return;
-    }
-    let Ok(file) = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(path)
-    else {
+    let Some(file) = env.get(LOG).map(Path::new).and_then(open_sink) else {
         return;
     };
     let level = match env.get(LOG_LEVEL) {
@@ -198,4 +197,38 @@ pub(crate) fn init(env: &Env) {
         .with_max_level(level)
         .with_target(false)
         .try_init();
+}
+
+/// Opens the log file for appending, or refuses it.
+///
+/// The path must be absolute. The open itself does not follow a symbolic
+/// link in the last component (`O_NOFOLLOW`), does not wait for the reader
+/// of a FIFO (`O_NONBLOCK`) and cannot make a terminal the controlling one
+/// (`O_NOCTTY`). A new file is created with mode 0600. What was opened is
+/// then checked through the open handle, so nothing can be swapped in
+/// between: it must be a regular file owned by the user of this process
+/// (the owner of `/proc/self`), and a mode other than 0600 on an existing
+/// file is set to 0600 through the handle. Anything else is no sink.
+pub(crate) fn open_sink(path: &Path) -> Option<File> {
+    const PRIVATE: u32 = 0o600;
+    if !path.is_absolute() {
+        return None;
+    }
+    let file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(PRIVATE)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    let own_user = fs::metadata("/proc/self").ok()?.uid();
+    if !meta.file_type().is_file() || meta.uid() != own_user {
+        return None;
+    }
+    if meta.permissions().mode() & 0o7777 != PRIVATE {
+        file.set_permissions(fs::Permissions::from_mode(PRIVATE))
+            .ok()?;
+    }
+    Some(file)
 }

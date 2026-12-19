@@ -27,6 +27,10 @@ pub(crate) const PANE_ROOT: &str = "OURIO_HERMES_PANE_ROOT";
 pub(crate) const DISABLE: &str = "OURIO_HERMES_DISABLE";
 /// Grace period before a quit counts as deliberate, in milliseconds.
 pub(crate) const CLEAR_GRACE_MS: &str = "OURIO_HERMES_CLEAR_GRACE_MS";
+/// How often a failed registration, clear or save is repeated.
+pub(crate) const RETRY_COUNT: &str = "OURIO_HERMES_RETRY_COUNT";
+/// Pause before each repetition, in milliseconds.
+pub(crate) const RETRY_PAUSE_MS: &str = "OURIO_HERMES_RETRY_PAUSE_MS";
 /// Log sink: an absolute file path. Without it nothing is logged.
 pub(crate) const LOG: &str = "OURIO_HERMES_LOG";
 /// Log level of the sink (`error`, `warn`, `info`, `debug`, `trace`).
@@ -38,6 +42,10 @@ pub(crate) const ZELLIJ_PANE_ID: &str = "ZELLIJ_PANE_ID";
 
 const DEFAULT_GRACE_MS: u64 = 3000;
 const GRACE_RANGE_MS: std::ops::RangeInclusive<u64> = 500..=30_000;
+const DEFAULT_RETRY_COUNT: u64 = 2;
+const RETRY_COUNT_RANGE: std::ops::RangeInclusive<u64> = 0..=5;
+const DEFAULT_RETRY_PAUSE_MS: u64 = 200;
+const RETRY_PAUSE_RANGE_MS: std::ops::RangeInclusive<u64> = 0..=2000;
 const MAX_SESSION_NAME_LEN: usize = 128;
 const MAX_PANE_DIGITS: usize = 20;
 
@@ -78,13 +86,70 @@ pub(crate) fn recovery_disabled(env: &Env) -> bool {
 /// Returns the grace period: `OURIO_HERMES_CLEAR_GRACE_MS` when it is a plain
 /// number from 500 to 30000, otherwise the default of 3000 ms.
 pub(crate) fn clear_grace(env: &Env) -> Duration {
-    let millis = env
-        .get(CLEAR_GRACE_MS)
+    Duration::from_millis(bounded_number(
+        env,
+        CLEAR_GRACE_MS,
+        &GRACE_RANGE_MS,
+        DEFAULT_GRACE_MS,
+    ))
+}
+
+/// The value of `name` when it is a plain decimal number inside `range`,
+/// otherwise `default`.
+fn bounded_number(
+    env: &Env,
+    name: &str,
+    range: &std::ops::RangeInclusive<u64>,
+    default: u64,
+) -> u64 {
+    env.get(name)
         .filter(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|text| text.parse::<u64>().ok())
-        .filter(|millis| GRACE_RANGE_MS.contains(millis))
-        .unwrap_or(DEFAULT_GRACE_MS);
-    Duration::from_millis(millis)
+        .filter(|number| range.contains(number))
+        .unwrap_or(default)
+}
+
+/// How often and how fast a failed Zellij call of the watcher is repeated.
+///
+/// Only the idempotent calls are ever repeated: registering a pane's
+/// command, clearing it, and saving the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RetryPolicy {
+    /// Repetitions after the first attempt.
+    pub(crate) retries: u32,
+    /// Pause before each repetition.
+    pub(crate) pause: Duration,
+}
+
+impl Default for RetryPolicy {
+    /// Two repetitions, 200 ms apart.
+    fn default() -> Self {
+        Self {
+            retries: u32::try_from(DEFAULT_RETRY_COUNT).unwrap_or(2),
+            pause: Duration::from_millis(DEFAULT_RETRY_PAUSE_MS),
+        }
+    }
+}
+
+/// Returns the retry policy: `OURIO_HERMES_RETRY_COUNT` when it is a plain
+/// number from 0 to 5 (default 2) and `OURIO_HERMES_RETRY_PAUSE_MS` when it
+/// is a plain number from 0 to 2000 (default 200). Any other value means the
+/// default. With the largest values and Zellij's 5 s call limit, one call
+/// keeps the watcher busy for at most 40 s.
+pub(crate) fn retry_policy(env: &Env) -> RetryPolicy {
+    let fallback = RetryPolicy::default();
+    let retries =
+        bounded_number(env, RETRY_COUNT, &RETRY_COUNT_RANGE, DEFAULT_RETRY_COUNT);
+    let pause = bounded_number(
+        env,
+        RETRY_PAUSE_MS,
+        &RETRY_PAUSE_RANGE_MS,
+        DEFAULT_RETRY_PAUSE_MS,
+    );
+    RetryPolicy {
+        retries: u32::try_from(retries).unwrap_or(fallback.retries),
+        pause: Duration::from_millis(pause),
+    }
 }
 
 /// The Zellij session and pane a helper process runs in.

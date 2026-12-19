@@ -1,7 +1,7 @@
 //! Unit tests for the watcher's state machine (plan `OUR-041`, section 1.5 A)
 //! against a scripted host: no process, no clock, no file.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -9,40 +9,48 @@ use ourio_hermes::{
     BreadcrumbIdentity, BreadcrumbSnapshot, ProfileName, SessionId, TtyBreadcrumb,
 };
 
+use crate::env::RetryPolicy;
 use crate::logging::Reason;
 use crate::spec::{ResumeSpec, resume_argv, shell_only_argv};
 use crate::watch::machine::{Host, Machine, Settings, ShellView, Step};
 
 const HELPER: &str = "/usr/bin/ourio-hermes";
-const SHELL: i32 = 100;
+pub(super) const SHELL: i32 = 100;
 const SERVER: i32 = 50;
 const GRACE: Duration = Duration::from_millis(3000);
 const TICK: Duration = Duration::from_millis(1000);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Call {
+pub(super) enum Call {
     Register(Vec<String>),
     Clear,
     Save,
 }
 
 #[derive(Default)]
-struct FakeHost {
-    shell: Option<ShellView>,
-    members: HashSet<i32>,
-    membership_reads: usize,
-    cwd: Option<PathBuf>,
-    cwd_reads: usize,
+pub(super) struct FakeHost {
+    pub(super) shell: Option<ShellView>,
+    /// Groups with a live member; `membership_reads` counts the walks.
+    pub(super) members: BTreeSet<i32>,
+    pub(super) membership_reads: usize,
+    /// `/proc` cannot be read: no walk gives an answer.
+    pub(super) proc_unreadable: bool,
+    pub(super) cwd: Option<PathBuf>,
+    pub(super) cwd_reads: usize,
     crumbs: BTreeMap<ProfileName, (BreadcrumbIdentity, Result<TtyBreadcrumb, Reason>)>,
-    reads: usize,
-    calls: Vec<Call>,
+    /// The next records cannot look at any home.
+    pub(super) blind_records: usize,
+    /// Homes no record can look at until they are removed from here.
+    pub(super) unreadable: BTreeSet<ProfileName>,
+    pub(super) reads: usize,
+    pub(super) calls: Vec<Call>,
     failures_left: usize,
-    pauses: usize,
+    pub(super) pauses: Vec<Duration>,
     next_inode: u64,
 }
 
 impl FakeHost {
-    fn at_prompt() -> Self {
+    pub(super) fn at_prompt() -> Self {
         Self {
             shell: Some(ShellView {
                 group: SHELL,
@@ -55,7 +63,7 @@ impl FakeHost {
         }
     }
 
-    fn foreground(&mut self, group: i32) {
+    pub(super) fn foreground(&mut self, group: i32) {
         if let Some(shell) = self.shell.as_mut() {
             shell.foreground = group;
         }
@@ -65,7 +73,7 @@ impl FakeHost {
     }
 
     /// The job's processes are gone and the terminal is back with the shell.
-    fn job_ends(&mut self, group: i32) {
+    pub(super) fn job_ends(&mut self, group: i32) {
         self.members.remove(&group);
         self.foreground(SHELL);
     }
@@ -79,7 +87,7 @@ impl FakeHost {
     }
 
     /// Hermes writes a breadcrumb: a new file with a new identity.
-    fn write(&mut self, profile: &str, session: &str, cwd: Option<&str>) {
+    pub(super) fn write(&mut self, profile: &str, session: &str, cwd: Option<&str>) {
         let profile = ProfileName::new(profile).expect("profile");
         let identity = self.identity();
         let crumb = TtyBreadcrumb {
@@ -97,7 +105,7 @@ impl FakeHost {
             .insert(ProfileName::default_profile(), (identity, Err(reason)));
     }
 
-    fn fail(&mut self, registration_calls: usize) {
+    pub(super) fn fail(&mut self, registration_calls: usize) {
         self.failures_left = registration_calls;
     }
 
@@ -116,9 +124,9 @@ impl Host for FakeHost {
         self.shell
     }
 
-    fn group_has_members(&mut self, group: i32) -> bool {
+    fn live_groups(&mut self) -> Option<BTreeSet<i32>> {
         self.membership_reads += 1;
-        self.members.contains(&group)
+        (!self.proc_unreadable).then(|| self.members.clone())
     }
 
     fn shell_cwd(&mut self) -> Option<PathBuf> {
@@ -126,12 +134,19 @@ impl Host for FakeHost {
         self.cwd.clone()
     }
 
-    fn snapshot(&mut self) -> Option<BreadcrumbSnapshot> {
+    fn snapshot(&mut self) -> BreadcrumbSnapshot {
+        if self.blind_records > 0 {
+            self.blind_records -= 1;
+            return BreadcrumbSnapshot::unreadable();
+        }
         let mut snapshot = BreadcrumbSnapshot::new();
         for (profile, (identity, _)) in &self.crumbs {
             snapshot.insert(profile.clone(), *identity);
         }
-        Some(snapshot)
+        for profile in &self.unreadable {
+            snapshot.mark_unreadable(profile.clone());
+        }
+        snapshot
     }
 
     fn read(&mut self, profile: &ProfileName) -> Result<Option<TtyBreadcrumb>, Reason> {
@@ -158,26 +173,27 @@ impl Host for FakeHost {
         self.outcome()
     }
 
-    fn pause(&mut self, _wait: Duration) {
-        self.pauses += 1;
+    fn pause(&mut self, wait: Duration) {
+        self.pauses.push(wait);
     }
 }
 
-fn settings(helper_rooted: bool) -> Settings {
+pub(super) fn settings(helper_rooted: bool) -> Settings {
     Settings {
         helper: HELPER.to_owned(),
         pane_id: "3".to_owned(),
         helper_rooted,
         grace: GRACE,
         tick: TICK,
+        retry: RetryPolicy::default(),
     }
 }
 
-fn spec(session: &str, cwd: &str, profile: &str) -> ResumeSpec {
+pub(super) fn spec(session: &str, cwd: &str, profile: &str) -> ResumeSpec {
     ResumeSpec::parse(Some(session), Some(cwd), Some(profile)).expect("valid spec")
 }
 
-fn resume(session: &str, cwd: &str, profile: &str) -> Call {
+pub(super) fn resume(session: &str, cwd: &str, profile: &str) -> Call {
     Call::Register(resume_argv(HELPER, &spec(session, cwd, profile)))
 }
 
@@ -186,32 +202,43 @@ fn shell_only(cwd: &str) -> Call {
 }
 
 /// A machine with its own clock: every `tick` moves the time on by `TICK`.
-struct Run {
-    machine: Machine<FakeHost>,
+pub(super) struct Run {
+    pub(super) machine: Machine<FakeHost>,
     now: Instant,
 }
 
 impl Run {
-    fn start(host: FakeHost, helper_rooted: bool, seed: Option<ResumeSpec>) -> Self {
-        let machine = Machine::start(host, settings(helper_rooted), seed)
-            .expect("the shell is alive");
+    pub(super) fn start(
+        host: FakeHost,
+        helper_rooted: bool,
+        seed: Option<ResumeSpec>,
+    ) -> Self {
+        Self::with(host, settings(helper_rooted), seed)
+    }
+
+    pub(super) fn with(
+        host: FakeHost,
+        settings: Settings,
+        seed: Option<ResumeSpec>,
+    ) -> Self {
+        let machine = Machine::start(host, settings, seed).expect("the shell is alive");
         Self {
             machine,
             now: Instant::now(),
         }
     }
 
-    fn host(&mut self) -> &mut FakeHost {
+    pub(super) fn host(&mut self) -> &mut FakeHost {
         self.machine.host_mut()
     }
 
-    fn tick(&mut self) -> Step {
+    pub(super) fn tick(&mut self) -> Step {
         let step = self.machine.tick(self.now);
         self.now += TICK;
         step
     }
 
-    fn ticks(&mut self, count: usize) {
+    pub(super) fn ticks(&mut self, count: usize) {
         for _ in 0..count {
             assert!(
                 matches!(self.tick(), Step::Sleep(_)),
@@ -220,7 +247,7 @@ impl Run {
         }
     }
 
-    fn calls(&mut self) -> Vec<Call> {
+    pub(super) fn calls(&mut self) -> Vec<Call> {
         self.host().calls.clone()
     }
 }
@@ -631,7 +658,7 @@ fn a_failing_registration_is_retried_a_bounded_number_of_times() {
         ],
         "three attempts of the same value, then it is given up and not saved"
     );
-    assert_eq!(run.host().pauses, 2, "a pause between attempts");
+    assert_eq!(run.host().pauses.len(), 2, "a pause between attempts");
 
     // One failure, then success: the second attempt is enough.
     let mut run = Run::start(FakeHost::at_prompt(), false, None);

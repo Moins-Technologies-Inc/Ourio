@@ -2,11 +2,21 @@
 //! tree, a fake `zellij`, a fake `hermes`, fake shells and a real interactive
 //! bash on its own pseudo-terminal. Nothing outside the temporary directory is
 //! read or written.
+//!
+//! Isolation is structural. A fixture process gets an environment built from
+//! nothing ([`Sandbox::envs`]): its home and the four XDG directories lie in
+//! the sandbox, and its search path holds two sandbox directories only, the
+//! fakes (`bin`) and symbolic links to the few system tools the fakes call
+//! by name (`tools`, see [`TOOLS`]). No system directory is on that path, so
+//! a real `hermes` or `zellij` cannot be reached by name whatever the machine
+//! has installed. `tests/isolation.rs` fails if that ever changes.
 #![allow(dead_code)]
 
-use std::fs;
+use std::ffi::OsString;
+use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::thread;
@@ -55,6 +65,19 @@ esac
 exit 0
 "#;
 
+/// Programs the fakes and the test shell call by name. They are the only
+/// system programs on a fixture's search path, each as one symbolic link.
+pub const TOOLS: [&str; 12] = [
+    "sh", "bash", "cat", "env", "grep", "readlink", "sleep", "mv", "mkdir", "tty", "sed",
+    "script",
+];
+
+/// Where the system keeps those tools.
+const TOOL_DIRS: [&str; 2] = ["/usr/bin", "/bin"];
+
+/// The session check records its pid and, with `hermes.hang`, never ends.
+/// The resume call then records whether that process still exists (running
+/// or as a zombie) and what its own standard input is.
 const FAKE_HERMES: &str = r#"#!/bin/sh
 { printf 'CALL'; for a in "$@"; do printf '\t%s' "$a"; done; printf '\n'; } >> "$FAKE_DIR/hermes.log"
 case " $* " in
@@ -62,9 +85,15 @@ case " $* " in
     echo "CONVERSATION_SENTINEL_STDOUT"
     echo "CONVERSATION_SENTINEL_STDERR" >&2
     printf 'stdin=%s\n' "$(readlink /proc/$$/fd/0)" >> "$FAKE_DIR/hermes.log"
+    echo "$$" > "$FAKE_DIR/hermes.check.pid"
     if [ -f "$FAKE_DIR/hermes.hang" ]; then exec sleep 60; fi
     exit "$(cat "$FAKE_DIR/hermes.check" 2>/dev/null || echo 0)" ;;
 esac
+if [ -f "$FAKE_DIR/hermes.check.pid" ]; then
+  if [ -e "/proc/$(cat "$FAKE_DIR/hermes.check.pid")" ]; then state=present; else state=gone; fi
+  printf 'check_process=%s\n' "$state" >> "$FAKE_DIR/hermes.log"
+fi
+printf 'resume_stdin=%s\n' "$(readlink /proc/$$/fd/0)" >> "$FAKE_DIR/hermes.log"
 printf 'pid=%s\n' "$$" >> "$FAKE_DIR/hermes.log"
 printf 'cwd=%s\n' "$(pwd -P)" >> "$FAKE_DIR/hermes.log"
 env | grep '^OURIO_HERMES_RESUME' >> "$FAKE_DIR/hermes.log"
@@ -116,10 +145,19 @@ pub struct Sandbox {
 impl Sandbox {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        for sub in ["bin", "home", "hermes", "fake", "work"] {
+        for sub in ["bin", "tools", "home", "hermes", "fake", "work"] {
             fs::create_dir_all(dir.path().join(sub)).expect("sandbox dir");
         }
         let sandbox = Self { dir };
+        for tool in TOOLS {
+            let real = TOOL_DIRS
+                .iter()
+                .map(|dir| Path::new(dir).join(tool))
+                .find(|candidate| candidate.is_file())
+                .unwrap_or_else(|| panic!("the system has no {tool}"));
+            symlink(real, sandbox.tools().join(tool)).expect("link a tool");
+        }
+        fs::write(sandbox.helper_stdin(), "").expect("stdin file");
         sandbox.install("zellij", FAKE_ZELLIJ);
         sandbox.install("hermes-agent-fake", FAKE_AGENT);
         sandbox
@@ -129,8 +167,20 @@ impl Sandbox {
         self.dir.path()
     }
 
+    /// The fakes: `zellij`, and `hermes` or a shell once installed.
     pub fn bin(&self) -> PathBuf {
         self.path().join("bin")
+    }
+
+    /// Symbolic links to the system tools of [`TOOLS`].
+    pub fn tools(&self) -> PathBuf {
+        self.path().join("tools")
+    }
+
+    /// The file every helper gets as standard input: not the null device,
+    /// so a child that inherited it would show.
+    pub fn helper_stdin(&self) -> PathBuf {
+        self.fake_dir().join("helper.stdin")
     }
 
     pub fn home(&self) -> PathBuf {
@@ -171,20 +221,52 @@ impl Sandbox {
         self.install(name, FAKE_SHELL)
     }
 
+    /// The fakes first, then the linked tools; no system directory.
     pub fn search_path(&self) -> String {
-        format!("{}:/usr/bin:/bin", self.bin().display())
+        format!("{}:{}", self.bin().display(), self.tools().display())
     }
 
-    /// The helper with a clean environment that points only into the sandbox.
+    /// The whole environment of a fixture process: nothing is inherited.
+    pub fn envs(&self) -> Vec<(&'static str, OsString)> {
+        let home = self.home();
+        vec![
+            ("PATH", OsString::from(self.search_path())),
+            ("HOME", home.clone().into_os_string()),
+            ("XDG_CACHE_HOME", home.join(".cache").into_os_string()),
+            ("XDG_CONFIG_HOME", home.join(".config").into_os_string()),
+            ("XDG_DATA_HOME", home.join(".local/share").into_os_string()),
+            ("XDG_STATE_HOME", home.join(".local/state").into_os_string()),
+            ("HERMES_HOME", self.hermes_home().into_os_string()),
+            ("FAKE_DIR", self.fake_dir().into_os_string()),
+        ]
+    }
+
+    /// A program started with the fixture environment and nothing else.
+    pub fn command(&self, program: impl AsRef<Path>) -> Command {
+        let mut cmd = Command::new(program.as_ref());
+        cmd.env_clear().envs(self.envs()).current_dir(self.path());
+        cmd
+    }
+
+    /// The helper with a clean environment that points only into the
+    /// sandbox. Its standard input is a file, not the null device.
     pub fn helper(&self) -> Command {
-        let mut cmd = Command::new(HELPER);
-        cmd.env_clear()
-            .env("PATH", self.search_path())
-            .env("HOME", self.home())
-            .env("HERMES_HOME", self.hermes_home())
-            .env("FAKE_DIR", self.fake_dir())
-            .current_dir(self.path())
-            .stdin(Stdio::null());
+        let mut cmd = self.command(HELPER);
+        cmd.stdin(File::open(self.helper_stdin()).expect("stdin file"));
+        cmd
+    }
+
+    /// The helper started the way the shell hook must start the watcher:
+    /// with SIGHUP and SIGTERM at their default disposition, whatever the
+    /// test runner itself inherited (`env` replaces itself with the helper,
+    /// so the pid is the helper's).
+    pub fn helper_with_signals(&self, option: &str, signals: &[&str]) -> Command {
+        let mut cmd = self.command(self.tools().join("env"));
+        for signal in signals {
+            cmd.arg(format!("--{option}-signal={signal}"));
+        }
+        cmd.arg(HELPER)
+            .stdin(File::open(self.helper_stdin()).expect("stdin file"));
         cmd
     }
 
@@ -291,10 +373,7 @@ impl PtyShell {
                 "/dev/null",
             ])
             .env_clear()
-            .env("PATH", sandbox.search_path())
-            .env("HOME", sandbox.home())
-            .env("HERMES_HOME", sandbox.hermes_home())
-            .env("FAKE_DIR", &state)
+            .envs(sandbox.envs())
             .env("TERM", "dumb")
             .env("PS1", "$ ")
             .current_dir(sandbox.work("start"))

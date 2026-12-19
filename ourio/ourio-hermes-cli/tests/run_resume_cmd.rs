@@ -76,9 +76,23 @@ fn a_passing_check_replaces_the_helper_with_hermes() {
         vec![check_call("work"), resume_call("work", &dir)]
     );
     let log = sandbox.log("hermes.log");
+    // The helper's own standard input is a file here (see the fixture), so a
+    // check that inherited it would show that file instead.
     assert!(
-        log.contains("stdin=/dev/null\n"),
+        log.contains("\nstdin=/dev/null\n"),
         "check runs with null input: {log}"
+    );
+    assert!(
+        log.contains(&format!(
+            "\nresume_stdin={}\n",
+            sandbox.helper_stdin().display()
+        )),
+        "Hermes itself gets the pane's input, which the fixture can tell \
+         from the null device: {log}"
+    );
+    assert!(
+        log.contains("\ncheck_process=gone\n"),
+        "the finished check was reaped before Hermes started: {log}"
     );
     assert!(
         log.contains(&format!("pid={helper_pid}\n")),
@@ -158,6 +172,45 @@ fn a_check_that_hangs_is_stopped_after_ten_seconds_and_hermes_resumes() {
         vec![check_call("work"), resume_call("work", &dir)]
     );
     assert_no_conversation(&out);
+
+    // The hung check was killed and reaped before Hermes started: when the
+    // resume call looked, the process was gone, not running and not a zombie.
+    let log = sandbox.log("hermes.log");
+    assert!(
+        log.contains("\ncheck_process=gone\n"),
+        "the hung session check must not outlive the time limit: {log}"
+    );
+    let check_pid = std::fs::read_to_string(sandbox.fake_file("hermes.check.pid"))
+        .expect("the check recorded its pid");
+    assert!(
+        !std::path::Path::new("/proc")
+            .join(check_pid.trim())
+            .exists(),
+        "no process is left of the hung check"
+    );
+    assert!(
+        log.contains("\nstdin=/dev/null\n"),
+        "the hung check had null input too: {log}"
+    );
+}
+
+#[test]
+fn the_session_check_is_never_repeated_whatever_the_retry_setting() {
+    // Only the watcher's register, clear and save calls are idempotent and
+    // repeated. A check that fails is one answer, not a reason to ask again.
+    let sandbox = Sandbox::new();
+    sandbox.install_hermes();
+    sandbox.touch("hermes.check", "2");
+    let (mut cmd, dir) = run_resume(&sandbox, "work");
+    cmd.env("OURIO_HERMES_RETRY_COUNT", "5")
+        .env("OURIO_HERMES_RETRY_PAUSE_MS", "0");
+    let out = run(&mut cmd);
+    assert!(out.status.success());
+    assert_eq!(
+        sandbox.calls("hermes.log"),
+        vec![check_call("work"), resume_call("work", &dir)],
+        "one check, one resume"
+    );
 }
 
 #[test]

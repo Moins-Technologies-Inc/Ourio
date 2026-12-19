@@ -335,14 +335,21 @@ fn the_log_sink_is_a_plain_file_named_by_an_absolute_path() {
     // No sink: no file appears anywhere in the sandbox's working directory.
     let sandbox = Sandbox::new();
     warned(&sandbox, &|_| {});
-    let entries: Vec<_> = fs::read_dir(sandbox.path())
+    let mut entries: Vec<String> = fs::read_dir(sandbox.path())
         .expect("list")
-        .map(|entry| entry.expect("entry").file_name())
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
+    entries.sort();
     assert_eq!(
-        entries.len(),
-        5,
-        "only the sandbox's own directories: {entries:?}"
+        entries,
+        ["bin", "fake", "hermes", "home", "tools", "work"],
+        "only the sandbox's own directories"
     );
 
     // A relative path is not a sink.

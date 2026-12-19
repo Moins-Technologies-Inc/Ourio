@@ -10,11 +10,21 @@
 //!   breadcrumb whose identity differs from the last idle record is read and
 //!   registered. The job ends when the terminal is back with the shell *and*
 //!   none of the groups seen has a member left (a suspended job keeps its
-//!   members). Membership is read once, at the moment the terminal returns.
-//! - **Grace**: the job ended. A new foreground start cancels the wait. When
-//!   the grace period passes with the shell and the Zellij server alive, the
-//!   quit was deliberate.
+//!   members). Membership is read with one walk over `/proc`, at the moment
+//!   the terminal returns; the list of groups is bounded (see
+//!   [`JobGroups`]).
+//! - **Grace**: the job ended. A new foreground start cancels the wait but
+//!   not the quit: it stays pending until that job ends too. When the grace
+//!   period passes with the shell alive and its parent pid unchanged (that
+//!   is what "the Zellij server is alive" means here), the quit was
+//!   deliberate.
+//!
+//! Nothing is accepted from a home of which no record has been taken: a
+//! home that could not be looked at when the shell was last idle (or at the
+//! start) is first taken as it is found, and only a later change of it is
+//! registered. So a stale breadcrumb is never registered, whatever fails.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -23,15 +33,17 @@ use ourio_hermes::{
     TtyBreadcrumb,
 };
 
-use crate::logging::Reason;
+use crate::env::RetryPolicy;
+use crate::logging::{Reason, millis};
 use crate::spec::{ResumeSpec, directory, resume_argv, shell_only_argv};
 
-/// Attempts for one registration, clear or save.
-const ATTEMPTS: usize = 3;
-/// Pause between two attempts.
-const RETRY_PAUSE: Duration = Duration::from_millis(200);
+use super::jobs::JobGroups;
+
 /// Shortest sleep, so a passed deadline cannot turn into a busy loop.
 const MIN_SLEEP: Duration = Duration::from_millis(10);
+/// The wake-up counter is written to the log (trace level) once per this
+/// many wake-ups.
+pub(crate) const WAKE_UP_REPORT_EVERY: u64 = 10;
 
 /// What the watcher sees of its shell at one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,13 +61,15 @@ pub(crate) trait Host {
     /// The shell's current state; `None` when it has ended or its pid now
     /// names another process.
     fn shell(&mut self) -> Option<ShellView>;
-    /// Whether process group `group` still has a live member.
-    fn group_has_members(&mut self, group: i32) -> bool;
+    /// The process groups that have a live member, from one walk over
+    /// `/proc`; `None` when that cannot be read.
+    fn live_groups(&mut self) -> Option<BTreeSet<i32>>;
     /// The shell's working directory.
     fn shell_cwd(&mut self) -> Option<PathBuf>;
-    /// The breadcrumb identities of this terminal in every profile; `None`
-    /// when they cannot be read at this tick.
-    fn snapshot(&mut self) -> Option<BreadcrumbSnapshot>;
+    /// The breadcrumb identities of this terminal in every profile. A home
+    /// that cannot be looked at at this tick is marked unreadable in the
+    /// record; the others are recorded all the same.
+    fn snapshot(&mut self) -> BreadcrumbSnapshot;
     /// Reads and validates the breadcrumb of `profile`.
     fn read(&mut self, profile: &ProfileName) -> Result<Option<TtyBreadcrumb>, Reason>;
     /// Registers `argv` as the pane's resurrection command.
@@ -81,6 +95,8 @@ pub(crate) struct Settings {
     pub(crate) grace: Duration,
     /// Time between two looks at the shell.
     pub(crate) tick: Duration,
+    /// How often and how fast a failed Zellij call is repeated.
+    pub(crate) retry: RetryPolicy,
 }
 
 /// What the caller does after a tick.
@@ -108,7 +124,7 @@ enum State {
     Idle,
     Job {
         /// Foreground groups seen since the job began that may still live.
-        groups: Vec<i32>,
+        groups: JobGroups,
         /// The terminal is with the shell and membership was already read.
         at_shell: bool,
         /// A breadcrumb was accepted in this job, or a quit is still pending.
@@ -138,6 +154,10 @@ pub(crate) struct Machine<H: Host> {
     server: i32,
     /// The breadcrumb file that was last read, so a file is read once.
     last_read: Option<(ProfileName, BreadcrumbIdentity)>,
+    /// Number of ticks so far: one tick is one wake-up of the process.
+    wake_ups: u64,
+    /// Time of the first tick.
+    first_tick: Option<Instant>,
 }
 
 impl<H: Host> Machine<H> {
@@ -145,12 +165,15 @@ impl<H: Host> Machine<H> {
     /// registers the seed (or, unseeded in a helper-rooted pane, the
     /// shell-only form), then saves the session once. `None` when the shell
     /// has already ended.
+    ///
+    /// A home the start record could not look at stays unknown: nothing in
+    /// it is accepted until one record of it has been taken.
     pub(crate) fn start(
         mut host: H,
         settings: Settings,
         seed: Option<ResumeSpec>,
     ) -> Option<Self> {
-        let start_record = host.snapshot().unwrap_or_default();
+        let start_record = host.snapshot();
         let shell = host.shell()?;
         let mut machine = Self {
             host,
@@ -160,6 +183,8 @@ impl<H: Host> Machine<H> {
             state: State::Idle,
             server: shell.parent,
             last_read: None,
+            wake_ups: 0,
+            first_tick: None,
         };
         let registered = match seed {
             Some(spec) => machine.register_resume(spec),
@@ -178,8 +203,40 @@ impl<H: Host> Machine<H> {
         &mut self.host
     }
 
+    /// Number of ticks so far.
+    #[cfg(test)]
+    pub(crate) fn wake_ups(&self) -> u64 {
+        self.wake_ups
+    }
+
+    /// Number of foreground groups remembered for the running job.
+    #[cfg(test)]
+    pub(crate) fn remembered_groups(&self) -> usize {
+        match &self.state {
+            State::Job { groups, .. } => groups.len(),
+            _ => 0,
+        }
+    }
+
+    /// Counts one wake-up and reports the count now and then (plan section
+    /// 7, "watcher wake-ups per second"): the number and the time since the
+    /// first tick, nothing else.
+    fn count_wake_up(&mut self, now: Instant) {
+        self.wake_ups = self.wake_ups.saturating_add(1);
+        let first = *self.first_tick.get_or_insert(now);
+        if self.wake_ups.is_multiple_of(WAKE_UP_REPORT_EVERY) {
+            tracing::trace!(
+                pane_id = %self.settings.pane_id,
+                wake_ups = self.wake_ups,
+                elapsed_ms = millis(now.saturating_duration_since(first)),
+                "watcher_wake_ups"
+            );
+        }
+    }
+
     /// Looks at the shell once and acts on what changed.
     pub(crate) fn tick(&mut self, now: Instant) -> Step {
+        self.count_wake_up(now);
         let Some(shell) = self.host.shell() else {
             return Step::Exit;
         };
@@ -198,11 +255,11 @@ impl<H: Host> Machine<H> {
 
         match (std::mem::replace(&mut self.state, State::Idle), terminal) {
             (State::Idle, Terminal::WithShell) => {
-                self.record_idle(snapshot);
+                self.baseline.record_idle(snapshot);
                 self.follow_directory();
             }
             (State::Idle, Terminal::WithJob(group)) => {
-                self.begin_job(group, false, snapshot);
+                self.begin_job(group, false, &snapshot);
             }
             (
                 State::Job {
@@ -212,12 +269,10 @@ impl<H: Host> Machine<H> {
                 },
                 terminal,
             ) => {
-                accepted |= self.follow_breadcrumb(snapshot);
+                accepted |= self.follow_breadcrumb(&snapshot);
                 self.state = match terminal {
                     Terminal::WithJob(group) => {
-                        if !groups.contains(&group) {
-                            groups.push(group);
-                        }
+                        groups.remember(group, || self.host.live_groups());
                         State::Job {
                             groups,
                             at_shell: false,
@@ -230,9 +285,10 @@ impl<H: Host> Machine<H> {
                         accepted,
                     },
                     _ => {
-                        // The moment the terminal returns to the shell.
-                        groups.retain(|group| self.host.group_has_members(*group));
-                        if groups.is_empty() {
+                        // The moment the terminal returns to the shell:
+                        // one walk over `/proc` for all remembered groups.
+                        let live = self.host.live_groups();
+                        if groups.ended(live.as_ref()) {
                             tracing::trace!(
                                 pane_id = %self.settings.pane_id,
                                 "foreground_changed"
@@ -253,10 +309,10 @@ impl<H: Host> Machine<H> {
             }
             (State::Grace { accepted, .. }, Terminal::WithJob(group)) => {
                 // A new foreground start cancels the wait; the quit stays pending.
-                self.begin_job(group, accepted, snapshot);
+                self.begin_job(group, accepted, &snapshot);
             }
             (State::Grace { until, accepted }, _) => {
-                self.record_idle(snapshot);
+                self.baseline.record_idle(snapshot);
                 if now >= until {
                     self.deliberate_quit(accepted, shell);
                 } else {
@@ -279,29 +335,24 @@ impl<H: Host> Machine<H> {
         &mut self,
         group: i32,
         pending_quit: bool,
-        snapshot: Option<BreadcrumbSnapshot>,
+        snapshot: &BreadcrumbSnapshot,
     ) {
         tracing::trace!(pane_id = %self.settings.pane_id, "foreground_changed");
         let accepted = self.follow_breadcrumb(snapshot) || pending_quit;
         self.state = State::Job {
-            groups: vec![group],
+            groups: JobGroups::new(group),
             at_shell: false,
             accepted,
         };
     }
 
-    fn record_idle(&mut self, snapshot: Option<BreadcrumbSnapshot>) {
-        if let Some(snapshot) = snapshot {
-            self.baseline.record_idle(snapshot);
-        }
-    }
-
     /// Registers the breadcrumb that changed since the last idle record.
     /// Returns `true` when a breadcrumb was accepted.
-    fn follow_breadcrumb(&mut self, snapshot: Option<BreadcrumbSnapshot>) -> bool {
-        let Some((profile, identity)) =
-            snapshot.and_then(|now| self.baseline.changed(&now))
-        else {
+    fn follow_breadcrumb(&mut self, snapshot: &BreadcrumbSnapshot) -> bool {
+        // A home of which the baseline holds no record is taken as it is
+        // found now, before anything is compared: what lies there is old.
+        self.baseline.adopt_unreadable(snapshot);
+        let Some((profile, identity)) = self.baseline.changed(snapshot) else {
             return false;
         };
         let seen = (profile, identity);
@@ -364,7 +415,15 @@ impl<H: Host> Machine<H> {
                 self.register_shell_only();
             }
         } else if self.registered != Registered::Nothing {
-            match self.retry(|host| host.clear()) {
+            let started = Instant::now();
+            let cleared = self.retry(|host| host.clear());
+            tracing::trace!(
+                pane_id = %self.settings.pane_id,
+                mode = "clear",
+                register_ms = millis(started.elapsed()),
+                "register_timed"
+            );
+            match cleared {
                 Ok(()) => {
                     tracing::info!(
                         pane_id = %self.settings.pane_id,
@@ -421,7 +480,15 @@ impl<H: Host> Machine<H> {
         mode: &'static str,
         value: Registered,
     ) -> bool {
-        match self.retry(|host| host.register(cwd, argv)) {
+        let started = Instant::now();
+        let registered = self.retry(|host| host.register(cwd, argv));
+        tracing::trace!(
+            pane_id = %self.settings.pane_id,
+            mode,
+            register_ms = millis(started.elapsed()),
+            "register_timed"
+        );
+        match registered {
             Ok(()) => {
                 tracing::info!(
                     pane_id = %self.settings.pane_id,
@@ -440,7 +507,14 @@ impl<H: Host> Machine<H> {
     }
 
     fn save(&mut self) {
-        if let Err(reason) = self.retry(|host| host.save()) {
+        let started = Instant::now();
+        let saved = self.retry(|host| host.save());
+        tracing::trace!(
+            pane_id = %self.settings.pane_id,
+            save_ms = millis(started.elapsed()),
+            "save_timed"
+        );
+        if let Err(reason) = saved {
             self.registration_failed(reason);
         }
     }
@@ -453,16 +527,23 @@ impl<H: Host> Machine<H> {
         );
     }
 
-    /// Bounded retries of the same call: every call here sets a value and is
-    /// safe to repeat.
+    /// Bounded retries of the same call (`OURIO_HERMES_RETRY_COUNT`,
+    /// `OURIO_HERMES_RETRY_PAUSE_MS`).
+    ///
+    /// Only the three idempotent calls come through here: registering a
+    /// command, clearing it and saving the session. Each sets a value in
+    /// Zellij (or writes the layout as it is) and gives the same result when
+    /// it is repeated. Nothing else the helper starts is ever repeated: one
+    /// Enter sent to a held pane, the session check, Hermes and the shell
+    /// are not idempotent.
     fn retry(
         &mut self,
         mut call: impl FnMut(&mut H) -> Result<(), Reason>,
     ) -> Result<(), Reason> {
         let mut last = Reason::ZellijFailed;
-        for attempt in 0..ATTEMPTS {
+        for attempt in 0..=self.settings.retry.retries {
             if attempt > 0 {
-                self.host.pause(RETRY_PAUSE);
+                self.host.pause(self.settings.retry.pause);
             }
             match call(&mut self.host) {
                 Ok(()) => return Ok(()),

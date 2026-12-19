@@ -243,3 +243,41 @@ exit 0
     assert_eq!(text(&out.stderr), "");
     assert_eq!(enters(&sandbox), vec![enter_call(4), enter_call(6)]);
 }
+
+#[test]
+fn an_enter_is_never_repeated_whatever_the_retry_setting() {
+    // Sending Enter is not idempotent: a second one would be typed into
+    // whatever the pane runs by then. Only the watcher's register, clear and
+    // save calls are repeated.
+    let helper = helper_path();
+    let sandbox = Sandbox::new();
+    let resume = format!("{helper} resume --shell-only --cwd /srv/test");
+    sandbox.install(
+        "zellij",
+        r#"#!/bin/sh
+{ printf 'CALL'; for a in "$@"; do printf '\t%s' "$a"; done; printf '\n'; } >> "$FAKE_DIR/zellij.log"
+case " $* " in
+  *" list-panes "*) cat "$FAKE_DIR/panes.json" ;;
+  *" send-keys "*) exit 1 ;;
+esac
+exit 0
+"#,
+    );
+    sandbox.touch(
+        "panes.json",
+        &listing(&[
+            pane(4, false, true, Some(&resume)),
+            pane(6, false, true, Some(&resume)),
+        ]),
+    );
+    let mut cmd = sandbox.helper();
+    cmd.env("OURIO_HERMES_RETRY_COUNT", "5")
+        .env("OURIO_HERMES_RETRY_PAUSE_MS", "0")
+        .args(["start-held", "--session", SESSION]);
+    assert!(run(&mut cmd).status.success());
+    assert_eq!(
+        enters(&sandbox),
+        vec![enter_call(4), enter_call(6)],
+        "one Enter per pane, although every one of them failed"
+    );
+}

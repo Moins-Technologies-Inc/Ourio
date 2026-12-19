@@ -670,7 +670,12 @@ fn breadcrumb_resolver_refuses_fifo_and_unix_socket_without_hanging() {
     use std::sync::mpsc;
     use std::thread;
 
-    let dir = tempdir().expect("tempdir");
+    // A short root: the socket path below must fit the 108 bytes of
+    // `sun_path`, however long `TMPDIR` or the checkout path is.
+    let dir = tempfile::Builder::new()
+        .prefix("oh")
+        .tempdir_in("/tmp")
+        .expect("short tempdir in /tmp");
     let ts_dir = dir.path().join("terminal-sessions");
     fs::create_dir_all(&ts_dir).expect("mkdir");
 

@@ -3,11 +3,12 @@
 //! process names are never looked at.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use tempfile::tempdir;
 
-use crate::procfs::{ShellProbe, group_has_members, parse_stat, pts_device};
+use crate::procfs::{ShellProbe, live_groups, parse_stat, pts_device};
 
 /// A stat line as the kernel writes it; only the fields the helper uses vary.
 fn stat_line(pid: u32, name: &str, state: char, group: i32, foreground: i32) -> String {
@@ -147,23 +148,49 @@ fn group_membership_is_read_from_the_group_field_only() {
         &stat_line(20, "has (700) inside", 'T', 600, 10),
     );
     write_stat(root.path(), 21, &stat_line(21, "dead", 'Z', 610, 10));
+    write_stat(root.path(), 22, &stat_line(22, "second", 'S', 600, 10));
     fs::create_dir_all(root.path().join("self")).expect("non-numeric entry");
     fs::write(root.path().join("uptime"), "1 1\n").expect("file entry");
 
-    assert!(
-        group_has_members(root.path(), 600),
-        "a stopped job is a member"
+    // One walk answers for every group at once.
+    let live = live_groups(root.path()).expect("the fake /proc can be listed");
+    assert_eq!(
+        live.iter().copied().collect::<Vec<_>>(),
+        [10, 600],
+        "a stopped job is a member; names are not searched (700); \
+         a zombie is not a member (610)"
     );
-    assert!(group_has_members(root.path(), 10));
-    assert!(
-        !group_has_members(root.path(), 700),
-        "names are not searched"
+    // If /proc cannot be listed there is no answer: the caller clears nothing.
+    assert!(live_groups(&root.path().join("missing")).is_none());
+}
+
+#[test]
+fn the_user_is_read_from_the_given_proc_root_not_from_the_real_one() {
+    let me = fs::metadata("/proc/self").expect("own entry").uid();
+    if me == 0 {
+        eprintln!("SKIPPED: every file belongs to the superuser's own processes");
+        return;
+    }
+    // A fake /proc whose `self` belongs to another user (the system root
+    // directory is owned by uid 0): the entries below, owned by the user
+    // running the test, are then processes of someone else.
+    let foreign = tempdir().expect("tempdir");
+    std::os::unix::fs::symlink("/", foreign.path().join("self")).expect("self link");
+    write_stat(foreign.path(), 30, &stat_line(30, "job", 'S', 300, 10));
+    assert_eq!(
+        live_groups(foreign.path()),
+        Some(Default::default()),
+        "entries of another user than the owner of <proc root>/self are skipped"
     );
-    assert!(
-        !group_has_members(root.path(), 610),
-        "a zombie is not a member"
-    );
-    assert!(!group_has_members(root.path(), 999));
-    // If /proc cannot be listed, assume the job is still there: clear nothing.
-    assert!(group_has_members(&root.path().join("missing"), 999));
+
+    // The same entries under a `self` that belongs to this user count.
+    let own = tempdir().expect("tempdir");
+    fs::create_dir_all(own.path().join("self")).expect("self dir");
+    write_stat(own.path(), 30, &stat_line(30, "job", 'S', 300, 10));
+    assert!(live_groups(own.path()).expect("listed").contains(&300));
+
+    // Without a `self` entry nothing can be compared, so every entry counts.
+    let bare = tempdir().expect("tempdir");
+    write_stat(bare.path(), 30, &stat_line(30, "job", 'S', 300, 10));
+    assert!(live_groups(bare.path()).expect("listed").contains(&300));
 }

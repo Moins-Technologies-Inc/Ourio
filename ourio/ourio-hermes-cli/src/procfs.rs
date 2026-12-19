@@ -4,6 +4,7 @@
 //! front of it may hold spaces and brackets. The name itself, command lines
 //! and environments are never read.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -112,18 +113,21 @@ fn read_stat(file: &File) -> Option<Stat> {
     parse_stat(std::str::from_utf8(buf.get(..len)?).ok()?)
 }
 
-/// Returns `true` when a live process of this user is in process group
-/// `group`.
+/// Collects the process groups that have a live member among this user's
+/// processes, in one walk over `proc_root`.
 ///
-/// This walks the user's own entries of `/proc` once and looks at the group
-/// field of each stat line. It is called only at the moment the terminal
-/// returns to the shell, never at an idle tick. When `/proc` cannot be read
-/// the answer is `true`: nothing is cleared on a guess.
-pub(crate) fn group_has_members(proc_root: &Path, group: i32) -> bool {
-    let Ok(entries) = fs::read_dir(proc_root) else {
-        return true;
-    };
-    let own_user = fs::metadata("/proc/self").map(|meta| meta.uid()).ok();
+/// Only the group field of each stat line is looked at. The walk is done at
+/// the moment the terminal returns to the shell (and when the list of
+/// remembered groups has to be pruned), never at an idle tick. The user is
+/// the owner of `<proc_root>/self`; when that cannot be read, every entry
+/// counts. `None` when `proc_root` cannot be listed: the caller then assumes
+/// that every group still lives, so nothing is cleared on a guess.
+pub(crate) fn live_groups(proc_root: &Path) -> Option<BTreeSet<i32>> {
+    let entries = fs::read_dir(proc_root).ok()?;
+    let own_user = fs::metadata(proc_root.join("self"))
+        .map(|meta| meta.uid())
+        .ok();
+    let mut groups = BTreeSet::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
@@ -137,11 +141,13 @@ pub(crate) fn group_has_members(proc_root: &Path, group: i32) -> bool {
         let Ok(text) = fs::read_to_string(entry.path().join("stat")) else {
             continue;
         };
-        if parse_stat(&text).is_some_and(|stat| stat.group == group && !stat.ended()) {
-            return true;
+        if let Some(stat) = parse_stat(&text)
+            && !stat.ended()
+        {
+            groups.insert(stat.group);
         }
     }
-    false
+    Some(groups)
 }
 
 /// Returns the working directory of `pid`, read from its `cwd` link.

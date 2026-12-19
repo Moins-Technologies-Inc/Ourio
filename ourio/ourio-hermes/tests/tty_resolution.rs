@@ -221,11 +221,7 @@ fn a_configured_home_that_is_a_profile_directory_resolves_to_its_root() {
         .expect("root breadcrumb");
     assert_eq!(root_crumb.session_id.as_str(), "ses_root");
 
-    // A directory merely called `profiles` with an invalid child name is a root itself.
-    let odd = home.path().join("profiles").join("Not-A-Profile");
-    fs::create_dir_all(&odd).expect("odd dir");
-    let resolver = TtyBreadcrumbResolver::new(&odd, DEVICE).expect("resolver");
-    assert_eq!(resolver.root(), odd.as_path());
+    // The other shapes of a configured home are in `tests/tty_home_shapes.rs`.
 }
 
 #[test]

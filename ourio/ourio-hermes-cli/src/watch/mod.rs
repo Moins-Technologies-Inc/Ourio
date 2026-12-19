@@ -5,7 +5,16 @@
 //! interactive shell. It installs no signal handler: SIGTERM and SIGHUP end
 //! it at once and it clears nothing. It writes nothing to its standard
 //! streams; what it has to say goes to the log sink, if one is configured.
+//!
+//! **Contract for the hook (signals).** The hook must start the watcher with
+//! SIGHUP and SIGTERM at their default disposition. A disposition of
+//! "ignore" is inherited through `exec`, and this program cannot set it back
+//! without `unsafe` code, which is forbidden here. A watcher started with
+//! SIGHUP ignored (under `nohup`, or from a shell that ran `trap '' HUP`)
+//! would outlive a hang-up until its shell is gone; it still ends then, and
+//! still clears nothing, because the shell's end is what it waits for.
 
+pub(crate) mod jobs;
 pub(crate) mod machine;
 
 mod host;
@@ -18,7 +27,9 @@ use std::time::{Duration, Instant};
 use ourio_hermes::TtyBreadcrumbResolver;
 
 use crate::cli::WatchArgs;
-use crate::env::{Env, PANE_ROOT, PaneTarget, WATCH, clear_grace, recovery_disabled};
+use crate::env::{
+    Env, PANE_ROOT, PaneTarget, WATCH, clear_grace, recovery_disabled, retry_policy,
+};
 use crate::logging::{Reason, reason_of};
 use crate::procfs::{ShellProbe, pts_device};
 use crate::spec::{ResumeSpec, helper_path};
@@ -71,9 +82,11 @@ fn prepare(args: &WatchArgs, env: &Env) -> anyhow::Result<Option<Machine<Process
         return Ok(None);
     };
     let tty = pts_device(stat.tty_nr).ok_or(Reason::NoTerminal)?;
-    let home = hermes_home(env).ok_or(Reason::NoHermesHome)?;
-    let resolver =
-        TtyBreadcrumbResolver::new(home, &tty).map_err(|err| Reason::of(&err))?;
+    let resolver = match hermes_home(env).ok_or(Reason::NoHermesHome)? {
+        HermesHome::Configured(home) => TtyBreadcrumbResolver::new(home, &tty),
+        HermesHome::Default(root) => TtyBreadcrumbResolver::for_root(root, &tty),
+    }
+    .map_err(|err| Reason::of(&err))?;
 
     let seed = seed(args, &target.pane);
     let settings = Settings {
@@ -81,6 +94,7 @@ fn prepare(args: &WatchArgs, env: &Env) -> anyhow::Result<Option<Machine<Process
         helper_rooted: env.get(PANE_ROOT) == Some(marker.as_str()),
         grace: clear_grace(env),
         tick: TICK,
+        retry: retry_policy(env),
         pane_id: target.pane.clone(),
     };
     let host = ProcessHost::new(
@@ -116,17 +130,39 @@ fn seed(args: &WatchArgs, pane_id: &str) -> Option<ResumeSpec> {
     parsed.ok()
 }
 
-/// The configured Hermes home: `HERMES_HOME` when set, else `<HOME>/.hermes`.
-/// A home that is a profile directory is mapped to its root by the resolver.
-fn hermes_home(env: &Env) -> Option<PathBuf> {
+/// Where the Hermes home comes from; the two cases find their root
+/// differently (see [`hermes_home`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HermesHome {
+    /// The value of `HERMES_HOME`.
+    Configured(PathBuf),
+    /// `<HOME>/.hermes`, because `HERMES_HOME` is not set.
+    Default(PathBuf),
+}
+
+/// The Hermes home, found the way Hermes finds it.
+///
+/// `HERMES_HOME`, when it holds more than white space, is the configured
+/// home (surrounding white space removed, as Hermes does). Its root is
+/// decided by the resolver from the path alone, as Hermes decides it for
+/// `-p <name>`: a home directly below a directory called `profiles` is a
+/// profile of the root two levels up. Without `HERMES_HOME` the home is
+/// `<HOME>/.hermes` and is the root whatever its path looks like.
+///
+/// Not done here, and so a limit: Hermes also expands `~` and `$NAME` in
+/// `HERMES_HOME` and honours `HERMES_DATA_DIR_SUFFIX`; such a value is not
+/// an absolute path here and is refused (`no_hermes_home`), or names another
+/// directory. No file is read to decide any of this, and never a database.
+pub(crate) fn hermes_home(env: &Env) -> Option<HermesHome> {
     match env
         .get("HERMES_HOME")
-        .filter(|value| !value.trim().is_empty())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
     {
-        Some(home) => Some(PathBuf::from(home)),
+        Some(home) => Some(HermesHome::Configured(PathBuf::from(home))),
         None => env
             .get("HOME")
             .filter(|value| !value.is_empty())
-            .map(|home| Path::new(home).join(".hermes")),
+            .map(|home| HermesHome::Default(Path::new(home).join(".hermes"))),
     }
 }

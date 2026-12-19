@@ -12,12 +12,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, parent_id};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::bounded::{RunError, run_bounded};
 use crate::cli::RunResumeArgs;
 use crate::env::{Env, PaneTarget, RESUME_PID, RESUME_VARS};
-use crate::logging::Reason;
+use crate::logging::{Reason, millis};
 use crate::notice::print_notice;
 use crate::spec::ResumeSpec;
 
@@ -111,7 +111,12 @@ pub(crate) fn run(args: Option<&RunResumeArgs>, env: &Env) -> ExitCode {
     let mut check = Command::new(&hermes);
     check.args(check_args(&spec));
     without_resume_variables(&mut check);
-    match run_bounded(&mut check, CHECK_LIMIT, false) {
+    // The check runs once and is never repeated: it is not a call that sets
+    // a value, and a second try would double the wait in the pane.
+    let started = Instant::now();
+    let checked = run_bounded(&mut check, CHECK_LIMIT, false);
+    tracing::trace!(pane_id, check_ms = millis(started.elapsed()), "check_timed");
+    match checked {
         Ok(done) if done.code == Some(0) => {}
         Ok(done) if done.code == Some(1) => return give_up(Reason::SessionNotFound),
         // Anything else is not an answer about the session: resume anyway
