@@ -164,6 +164,63 @@ fn group_membership_is_read_from_the_group_field_only() {
 }
 
 #[test]
+fn an_entry_without_a_readable_stat_does_not_end_the_walk() {
+    // A process can end between the listing and the read, and under
+    // `hidepid` an entry can be unreadable. Such an entry says nothing about
+    // the other processes: the walk goes on, and a group with a live member
+    // further on is still reported alive. An empty answer here would clear a
+    // registration on a guess.
+    //
+    // The order in which a directory is listed is not defined (some file
+    // systems list the newest entry first, some the oldest, some by hash), so
+    // entries without a usable stat file and live members are created in
+    // turn: whichever way the listing runs, entries of the first kind stand
+    // before live members.
+    let root = tempdir().expect("tempdir");
+    let mut expected = Vec::new();
+    for pid in 1..=60_u32 {
+        if pid % 3 == 0 {
+            let group = 7000 + i32::try_from(pid).expect("pid");
+            write_stat(root.path(), pid, &stat_line(pid, "job", 'T', group, 10));
+            expected.push(group);
+            continue;
+        }
+        let dir = root.path().join(pid.to_string());
+        fs::create_dir_all(&dir).expect("pid dir");
+        match pid % 5 {
+            // The process ended after the listing: no stat file at all.
+            0 => {}
+            // Bytes that are not text: the read itself fails.
+            1 => fs::write(dir.join("stat"), [0xff_u8, 0xfe, 0x00, 0xc3]).expect("stat"),
+            // Something that cannot be read as a file.
+            2 => fs::create_dir(dir.join("stat")).expect("stat dir"),
+            // A link to nothing.
+            3 => std::os::unix::fs::symlink("gone", dir.join("stat")).expect("stat link"),
+            // Readable text that is not a stat line.
+            _ => fs::write(dir.join("stat"), "not a stat line\n").expect("stat"),
+        }
+    }
+
+    let groups = live_groups(root.path()).expect("the fake /proc can be listed");
+    assert_eq!(
+        groups.into_iter().collect::<Vec<_>>(),
+        expected,
+        "every live member is found, whatever stands before it in the listing"
+    );
+
+    // The smallest case, with the entry without a stat file created before
+    // the live member and after it, so that one of the two is listed first.
+    let before = tempdir().expect("tempdir");
+    fs::create_dir_all(before.path().join("1")).expect("pid dir");
+    write_stat(before.path(), 2, &stat_line(2, "job", 'T', 800, 10));
+    assert!(live_groups(before.path()).expect("listed").contains(&800));
+    let after = tempdir().expect("tempdir");
+    write_stat(after.path(), 2, &stat_line(2, "job", 'T', 800, 10));
+    fs::create_dir_all(after.path().join("1")).expect("pid dir");
+    assert!(live_groups(after.path()).expect("listed").contains(&800));
+}
+
+#[test]
 fn a_member_that_runs_as_another_user_keeps_its_group_alive() {
     // A fake /proc whose `self` belongs to another user than the entries
     // below it (the system root directory is owned by uid 0, the entries by
